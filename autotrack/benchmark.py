@@ -4,13 +4,18 @@ uv run python -m autotrack.benchmark [challenge ...] [--seeds 0-7] [--jobs 4]
 """
 
 import argparse
+import csv
 import time
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from multiprocessing import get_context
+from pathlib import Path
 
 import numpy as np
 
 from .city import CHALLENGES, DT
+from .demo import Sweep
+from .director import Director
 from .session import Session
 
 DURATION = 70.0
@@ -22,9 +27,9 @@ COLUMNS = {  # name: (heading, format)
 }
 
 
-def run(job: tuple[str, int]) -> dict:
+def run(job: tuple[str, int], director: type[Director] = Director) -> dict:
     challenge, seed = job
-    session, spent = Session(seed, challenge=challenge), []
+    session, spent = Session(seed, director_type=director, challenge=challenge), []
     for _ in range(round(DURATION / DT)):
         start = time.perf_counter()
         snapshot = session.step()
@@ -44,18 +49,34 @@ def row(name: str, results: list[dict]) -> str:
     return f"{name:<11}" + "".join(f"{c:>10}" for c in cells)
 
 
+def save_scores(path: Path, jobs: list[tuple[str, int]], results: list[dict], policy: str) -> None:
+    """Keep the per-city scores, omitting machine-dependent timings."""
+    fields = ["challenge", "seed", "policy", *(key for key in COLUMNS if key != "ms"), "forecast_count"]
+    with path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fields, extrasaction="ignore", lineterminator="\n")
+        writer.writeheader()
+        for (challenge, seed), scores in zip(jobs, results, strict=True):
+            writer.writerow(dict(challenge=challenge, seed=seed, policy=policy, **scores))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Scores per challenge. `switches` is per drone and minute.")
     parser.add_argument("challenges", nargs="*", default=[], help=f"default: all of {', '.join(CHALLENGES)}")
     parser.add_argument("--seeds", default="0-7", help="first-last")
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--sweep", action="store_true", help="rotate the dishes at full speed instead of planning scans")
+    parser.add_argument("--csv", type=Path, help="write one row of scores per challenge and seed")
     args = parser.parse_args()
     names = args.challenges or list(CHALLENGES)
     first, _, last = args.seeds.partition("-")
     seeds = range(int(first), int(last or first) + 1)
+    if not seeds:
+        parser.error("the first seed must be less than or equal to the last")
     jobs = [(name, seed) for name in names for seed in seeds]
     with ProcessPoolExecutor(args.jobs, get_context("spawn")) as pool:
-        results = list(pool.map(run, jobs))
+        results = list(pool.map(partial(run, director=Sweep if args.sweep else Director), jobs))
+    if args.csv:
+        save_scores(args.csv, jobs, results, "sweep" if args.sweep else "director")
     print(f"{'':<11}" + "".join(f"{heading:>10}" for heading, _ in COLUMNS.values()))
     for name in names:
         print(row(name, [r for job, r in zip(jobs, results) if job[0] == name]))
