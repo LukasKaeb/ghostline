@@ -423,6 +423,25 @@ def test_drone_needs_time_to_react():
     assert np.linalg.norm(drone.velocity) < 0.7 * 5 * 0.25
 
 
+def test_force_samples_match_the_integrator_and_display_poses():
+    drone = Drone(1, np.array([0., 0, 100]), np.zeros(3), cruise=0, waypoint=np.array([500., 0, 100]))
+    sim = FlightSimulation([drone], Obstacles([], []), FLIGHT_BOX, wind=(0, 0, 0), gusts=0)
+    sim.advance(DT)
+    hover = sim.forces[1]
+    assert len(hover.thrust) == len(sim.poses[1][0]) == 5
+    np.testing.assert_allclose(hover.thrust + flight.WEIGHT, 0, atol=1e-10)
+    np.testing.assert_allclose(hover.drag, 0, atol=1e-10)
+
+    sim.wind = np.array([6., 0, 0])
+    sim.advance(DT)
+    moving = sim.forces[1]
+    assert moving.drag[0, 0] > 0  # tailwind pushes a hovering drone forward
+    np.testing.assert_allclose(moving.rotors[-1], drone.rotors)
+    np.testing.assert_allclose(np.linalg.norm(moving.thrust, axis=1), moving.rotors.sum(axis=1))
+    np.testing.assert_allclose(moving.wind[-1], sim.wind)
+    np.testing.assert_allclose(hover.drag, 0, atol=1e-10)  # previous snapshots stay frozen
+
+
 @pytest.mark.parametrize("seed", [0, 4])
 def test_city(seed):
     session = Session(seed)

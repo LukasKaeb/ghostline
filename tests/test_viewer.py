@@ -9,6 +9,7 @@ pytest.importorskip("pygfx")
 import wgpu
 from rendercanvas.offscreen import RenderCanvas
 
+from autotrack.models import WindStreaks
 from autotrack.obstacles import Obstacles
 from autotrack.viewer import Viewer, direction, project
 
@@ -107,6 +108,111 @@ def test_chase_camera_stays_behind_the_drone(viewer):
         assert viewer.chase != first
     send(viewer, "key_down", key="Escape")
     assert viewer.chase is None
+
+
+def test_wind_tracers_move_downwind_and_rewind_with_simulation_time():
+    wind = np.array([4.0, 1.5, 0.0])
+    streaks = WindStreaks(wind)
+    streaks.update(0)
+    start = streaks.geometry.positions.data.copy()
+    streaks.update(0.25)
+    moved = streaks.geometry.positions.data
+    clear = np.all(start[1::2, :2] < 980, axis=1)  # skip tracers that wrap to the other edge
+    np.testing.assert_allclose(moved[1::2][clear], start[1::2][clear] + 2 * wind, atol=1e-4)
+    assert np.all((moved[1::2] - moved[::2]) @ wind > 0)
+    streaks.update(0)
+    np.testing.assert_array_equal(streaks.geometry.positions.data, start)
+
+
+def test_spectator_physics_keeps_the_orbit_and_inspects_one_visible_drone(viewer):
+    play(viewer, 3)
+    viewer.paused = True
+    viewer.show["Predictions"] = True
+    viewer.goal_distance = None
+    viewer.buildings = Obstacles([], [])
+    viewer.blend = 1.0
+    # Two well separated drones and no others visible in the viewport.
+    poses = {id: (p.copy(), q) for id, (p, q) in viewer.after.drones.items()}
+    viewer.after = replace(viewer.after, drones=poses)
+    for i, (positions, _) in enumerate(poses.values()):
+        positions[-1] = (360 + i * 280 if i < 2 else -2000, 500, 140)
+    first, second = list(poses)[:2]
+    camera = viewer.camera.world.matrix.copy()
+    send(viewer, "key_down", key="f")
+    assert viewer.show["Physics"] and viewer.chase is None and viewer.controller.enabled
+    np.testing.assert_allclose(viewer.camera.world.matrix, camera)
+    assert viewer.wind.visible and viewer.streaks.visible and not viewer.sight.visible
+    assert viewer.inspected in (first, second)
+    frozen = viewer.wind.geometry.positions.data.copy()
+    for id in (first, second):
+        [(x, y)], _ = project(viewer.camera, (0, 0, 1200, 800), poses[id][0][-1])
+        send(viewer, "pointer_move", button=0, x=x, y=y, ntouches=0, touches={})
+        assert viewer.inspected == id
+        # Only the inspected drone has a violet weight vector.
+        rgb = viewer.canvas.draw()[100:680, 315:910, :3].astype(int)
+        violet = np.all(np.abs(rgb - [191, 175, 255]) < 20, axis=2)
+        assert violet.sum() > 15 and np.max(np.abs(np.where(violet)[1] + 315 - x)) < 22
+    np.testing.assert_array_equal(viewer.wind.geometry.positions.data, frozen)
+    # A building in front of the second drone prevents hovering it through the wall.
+    point = poses[second][0][-1]
+    viewer.buildings = Obstacles([point - 10], [point + 10])
+    viewer.canvas.draw()
+    assert viewer.inspected == first
+    send(viewer, "key_down", key="f")
+    assert viewer.chase is None and not viewer.wind.visible and viewer.glow.visible
+    np.testing.assert_allclose(viewer.camera.world.matrix, camera)
+    send(viewer, "key_down", key="f")
+    send(viewer, "key_down", key="c")
+    assert viewer.chase == first and viewer.show["Physics"] and not viewer.wind.visible
+
+
+def test_physics_is_a_single_drone_view_and_preserves_display_settings(viewer):
+    play(viewer, 3)
+    viewer.paused = True
+    viewer.show["Predictions"] = True
+    settings = viewer.show.copy()
+    snapshot = viewer.after
+    assert not viewer.show["Physics"]
+    send(viewer, "key_down", key="c")
+    send(viewer, "key_down", key="f")
+    first = viewer.chase
+    assert viewer.show["Physics"] and first in snapshot.drones
+    assert not viewer.sight.visible and not viewer.glow.visible
+    assert not any(station.beam.visible for station in viewer.stations)
+    # In the main view the weight vector extends straight down from the chased drone.
+    rgb = viewer.canvas.draw()[420:500, 598:602, :3].astype(int)
+    assert np.count_nonzero(np.all(np.abs(rgb - [191, 175, 255]) < 20, axis=2)) > 60
+    viewer.blend = 0.0
+    np.testing.assert_allclose(viewer._drone_forces(first).drag, viewer.before.forces[first].drag[-1])
+    viewer.blend = 0.1  # halfway between the preceding step and the first pose
+    forces = viewer._drone_forces(first)
+    expected = (viewer.before.forces[first].thrust[-1] + snapshot.forces[first].thrust[0]) / 2
+    np.testing.assert_allclose(forces.thrust, expected)
+    send(viewer, "key_down", key="c")
+    assert viewer.chase != first and viewer.show["Physics"]
+    send(viewer, "key_down", key="f")
+    assert viewer.show == settings and viewer.glow.visible
+    assert viewer.after is snapshot
+    send(viewer, "key_down", key="f")
+    send(viewer, "key_down", key="Escape")
+    assert viewer.chase is None and viewer.show == settings
+
+
+def test_physics_display_control_never_draws_in_a_dish_or_with_truth_hidden(viewer):
+    play(viewer, 3)
+    viewer.paused = True
+    click(viewer, 194, 158)  # Display
+    click(viewer, 162, 326)  # Physics
+    viewer.canvas.draw()  # apply the checkbox change to the scene and release keyboard focus
+    assert viewer.show["Physics"] and not viewer.sight.visible
+    send(viewer, "key_down", key="1")
+    assert viewer.pov == 0 and not viewer.show["Physics"] and not viewer.wind.visible
+    send(viewer, "key_down", key="f")
+    assert viewer.pov is None and viewer.show["Physics"]
+    click(viewer, 162, 227)  # True drones
+    assert not viewer.show["True drones"] and not viewer.show["Physics"]
+    send(viewer, "key_down", key="f")
+    assert not viewer.show["Physics"]
 
 
 def test_dish_cameras(viewer):

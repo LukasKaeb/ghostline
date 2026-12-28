@@ -12,6 +12,7 @@ from .city import SIZE
 BLACK, WHITE, GREY = "#0b0d0e", "#e9ecea", "#8b9397"
 CONTACT = "#dff140"  # a dish sees it right now, and what is chosen in the window
 HIDDEN = "#ff9f2e"  # behind buildings
+WIND = "#77d6ff"
 DRONE_COLOURS = {False: "#ffffff", True: "#ff2413"}  # camera drones and racing drones
 TRAIL_STEPS = 100
 PATH_POSES = 40  # 2 seconds
@@ -192,6 +193,35 @@ class Drone(gfx.Group):
         for part in self.children:
             part.cast_shadow = True
         self.path: deque = deque(maxlen=PATH_POSES)  # where it was, up to the last whole step
+
+
+class WindStreaks(gfx.Line):
+    """Fading tracers in the steady city wind. Buildings hide them like any other 3D object."""
+
+    def __init__(self, wind: np.ndarray):
+        self.velocity = wind
+        self.speed = np.linalg.norm(wind)
+        # A separate, repeatable distribution of tracer origins, independent of the simulator.
+        self.origins = np.random.default_rng(42).uniform((0, 0, 40), (SIZE, SIZE, 260), (64, 3))
+        self.tail = wind * min(12, 60 / max(1, self.speed))  # cap the trail at 60 m in high winds
+        count = 2 * len(self.origins)
+        geometry = gfx.Geometry(positions=np.zeros((count, 3), np.float32),
+                                colors=np.tile(np.float32(gfx.Color(WIND).rgba), (count, 1)))
+        super().__init__(geometry, gfx.LineSegmentMaterial(1.6, color_mode="vertex", **see_through(0.7)))
+        self.visible = False
+
+    def update(self, time: float) -> None:
+        # Exaggerate the motion eightfold so a few metres per second reads at city scale.
+        heads = self.origins + self.velocity * (8 * time)
+        heads[:, :2] %= SIZE
+        distance = np.minimum(heads[:, :2], SIZE - heads[:, :2]).min(axis=1)
+        positions, colours = self.geometry.positions, self.geometry.colors
+        positions.data[::2] = heads - self.tail
+        positions.data[1::2] = heads
+        colours.data[::2, 3] = 0
+        colours.data[1::2, 3] = np.clip(distance / 80, 0, 1)
+        positions.update_full()
+        colours.update_full()
 
 
 class Station(gfx.Group):

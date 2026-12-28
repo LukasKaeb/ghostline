@@ -8,6 +8,7 @@ drag relative to the weight, so it is the same drone with stronger rotors.
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import numpy as np
 
@@ -16,6 +17,7 @@ from .sim import Flaws, Simulation, Target
 
 GRAVITY = 9.81
 MASS = 6.5
+WEIGHT = np.array([0., 0., -MASS * GRAVITY])
 INERTIA = np.array([0.25, 0.25, 0.45])
 ARM = 0.45
 MAX_ROTOR_THRUST = 0.5 * MASS * GRAVITY  # all four together lift twice the weight
@@ -36,6 +38,15 @@ _angles = np.radians([45, 135, 225, 315])
 _x, _y, _spin = ARM * np.cos(_angles), ARM * np.sin(_angles), np.array([1, -1, 1, -1])
 MIXER = np.array([np.ones(4), _y, -_x, ROTOR_TORQUE * _spin])  # rotor thrusts -> total thrust, torques
 UNMIXER = np.linalg.inv(MIXER)
+
+
+class FlightForces(NamedTuple):
+    """Display samples in world coordinates, one row per pose. Rotor loads are in body order."""
+
+    thrust: np.ndarray  # N
+    drag: np.ndarray  # N
+    rotors: np.ndarray  # N per motor, starting at front left
+    wind: np.ndarray  # m/s, including the local gust
 
 
 @dataclass
@@ -123,6 +134,7 @@ class FlightSimulation(Simulation):
         self.wind = np.asarray(wind, float)
         self.gusts = gusts
         self.poses: dict[int, tuple[np.ndarray, np.ndarray]] = {}  # positions and attitudes during the last step
+        self.forces: dict[int, FlightForces] = {}
 
     def _next_waypoint(self, position: np.ndarray) -> np.ndarray:
         """A random place that can be reached in a straight line."""
@@ -167,6 +179,7 @@ class FlightSimulation(Simulation):
         drones = self.active
         steps = round(dt / PHYSICS_DT)
         self.poses = {}
+        self.forces = {}
         if not drones:
             return
         p, v, q, rates, rotors, gust = (
@@ -207,15 +220,21 @@ class FlightSimulation(Simulation):
             rotors = rotors + (command - rotors) * PHYSICS_DT / ROTOR_LAG
             thrust_torque = rotors @ MIXER.T
             air = v - self.wind - gust
-            force = thrust_torque[:, :1] * R[:, :, 2] - DRAG * np.linalg.norm(air, axis=1, keepdims=True) * air
-            v = v + (force / MASS - [0, 0, GRAVITY]) * PHYSICS_DT
+            thrust = thrust_torque[:, :1] * R[:, :, 2]
+            drag = -DRAG * np.linalg.norm(air, axis=1, keepdims=True) * air
+            v = v + ((thrust + drag) / MASS - [0, 0, GRAVITY]) * PHYSICS_DT
             p = p + v * PHYSICS_DT
             rates = rates + (thrust_torque[:, 1:] - np.cross(rates, INERTIA * rates)) / INERTIA * PHYSICS_DT
             q = spin(q, rates, PHYSICS_DT)
             if (step + 1) % SAMPLE_EVERY == 0:
-                samples.append((p, q))
+                samples.append((p, q, thrust, drag, rotors, self.wind + gust))
 
+        # Stack once per channel so pose and force samples share the same time index.
+        if samples:
+            positions, attitudes, *loads = (np.stack(channel, axis=1) for channel in zip(*samples))
         for i, d in enumerate(drones):
             d.position, d.velocity, d.attitude = p[i], v[i], q[i]
             d.rates, d.rotors, d.gust, d.heading = rates[i], rotors[i], gust[i], float(heading[i])
-            self.poses[d.id] = np.array([s[0][i] for s in samples]), np.array([s[1][i] for s in samples])
+            if samples:
+                self.poses[d.id] = positions[i], attitudes[i]
+                self.forces[d.id] = FlightForces(*(values[i] for values in loads))

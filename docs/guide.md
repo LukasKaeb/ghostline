@@ -33,6 +33,7 @@ The white camera drones cruise at roughly 30–60 km/h. Red racing drones can re
 | Drag, right-drag, scroll | Orbit, pan and zoom |
 | Click a track row | Follow the estimate and isolate its forecast |
 | `C` | Fly behind a simulated drone. Press again to cycle. |
+| `F` | Show wind and forces in the overview, or inspect rotor loads in chase view |
 | `1`–`4` or click a thumbnail | Look through a dish |
 | `P` | Toggle forecasts |
 | Space | Pause or resume |
@@ -51,6 +52,22 @@ A white marker shows a track estimate. It turns orange when the tracker believes
 These two screenshots show the same instant, 30 seconds into racing city 201. Dish 4 sees T-008, T-006 and T-084. T-001 is behind a building. The highlighted rows show which estimates came from this dish's latest scan.
 
 The white outline marks the scan area and the cross marks its centre. Yellow guides run from the bottom of the view to the estimated position of each contact. An orange guide stops at the wall. Labels show estimated range and speed. Under **Display**, **Beams** controls the outline and **Sight lines** controls the guides.
+
+### Inspect flight forces
+
+Press Escape for the city overview, then `F` or **Display → Physics** with **True drones** enabled. You can still orbit, pan and zoom. Hover over a visible drone to move the arrows to it. The selection stays with that drone until it leaves view or you point at another one. Press Space to freeze a turn or `F` to restore the tracking overlays.
+
+| [Spectator view](assets/wind.png) | [Chase view](assets/physics.png) |
+| --- | --- |
+| [![Blue streaks cross the city. Four arrows meet at Racer 6.](assets/wind.png)](assets/wind.png) | [![Racer 1 banking at 41 degrees. Thrust tilts with the drone while weight points down.](assets/physics.png)](assets/physics.png) |
+
+Blue streaks move downwind across the city at eight times the simulated speed for visibility. The blue arrow shows the **local wind** at the selected drone, including gusts. The strip reports actual speeds in metres per second.
+
+The **Wind** slider sets the eastward component. The simulation also adds a northward component of 37.5% of that value, so the default setting of 4 m/s gives a city wind speed of 4.3 m/s. Setting it to zero stops the streaks, though individual drones can still experience gusts.
+
+Three forces share one scale. Mint shows total rotor thrust, amber shows drag relative to the surrounding air and violet shows weight. A force pointing towards the camera looks shorter, and very short arrows disappear. The strip gives the full magnitudes in newtons.
+
+Press `C` to chase the selected drone, then `C` again to cycle. The four rings show how much of each rotor's available thrust is in use, with the nose pointing up in the diagram. Wider windows also show tilt and local wind speed. The viewer samples flight data with each pose every 50 ms. Steering, tracking and forecasting never receive these samples.
 
 ### Follow a prediction
 

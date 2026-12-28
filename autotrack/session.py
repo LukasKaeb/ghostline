@@ -10,6 +10,7 @@ import numpy as np
 
 from .city import CHALLENGES, DT, Challenge, build_city, make_drone
 from .director import Director
+from .flight import FlightForces
 from .forecast import FORECAST_SECONDS, FORECAST_STEPS, FlightForecast
 from .metrics import Metrics
 from .tracker import Track
@@ -47,6 +48,7 @@ class Snapshot:
     hidden: int  # drones that no dish can see
     held: int  # times a track survived its drone being hidden from every dish
     lost: int  # times it did not
+    forces: dict[int, FlightForces]  # simulator data for the chase camera only
 
 
 class Cover:
@@ -158,7 +160,7 @@ class Session:
             np.concatenate(detections),
             np.array([dish.pointing for dish in dishes]),
             scores, errors,
-            int(hidden.sum()), self.cover.held, self.cover.lost,
+            int(hidden.sum()), self.cover.held, self.cover.lost, self.sim.forces,
         )
 
 

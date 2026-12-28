@@ -21,9 +21,10 @@ from pygfx.renderers.wgpu.engine.update import ensure_wgpu_object
 from wgpu.utils.imgui import ImguiRenderer
 
 from .city import CHALLENGES, DT, HEIGHT, SIZE, Challenge, build_city
+from .flight import MAX_ROTOR_THRUST, RACING_THRUST, WEIGHT, FlightForces
 from .models import (
-    BLACK, CONTACT, DRONE_COLOURS, GREY, HIDDEN, WHITE, Building, Drone, Station, TrackMarker, make_land, make_streets,
-    see_through)
+    BLACK, CONTACT, DRONE_COLOURS, GREY, HIDDEN, WHITE, WIND, Building, Drone, Station, TrackMarker, WindStreaks,
+    make_land, make_streets, see_through)
 from .session import FORECAST_SECONDS, RemoteSession, Snapshot, TrackView
 
 CENTRE = np.array([SIZE / 2, SIZE / 2, HEIGHT * 0.25])
@@ -35,6 +36,8 @@ PANEL = 300  # width of the panel on the left
 BAR = 52  # height of the bar at the top
 LENS = 45  # degrees
 FORECAST = "#66dbff"
+THRUST_COLOUR, DRAG_COLOUR, WEIGHT_COLOUR = "#53e6bb", "#ffae58", "#bfafff"
+FORCE_COLOURS = (THRUST_COLOUR, DRAG_COLOUR, WEIGHT_COLOUR)
 BEAM_FADE = 0.75  # simulated seconds after the last contact
 TYPES = {"Camera drones": 0.0, "Racing drones": 1.0, "Both": 0.5}  # share of racing drones
 
@@ -87,6 +90,22 @@ def draw_brackets(paint, x: float, y: float, r: float, colour: int, thickness: f
             paint.add_line(corner, (corner[0], y + j * r * 0.45), colour, thickness)
 
 
+def draw_force(paint, origin: np.ndarray, vector: np.ndarray, colour: str) -> None:
+    """Arrow with a dark edge, readable over both the drone and the skyline."""
+    length = np.linalg.norm(vector)
+    if length < 10:
+        return
+    along = vector / length
+    across = np.array([-along[1], along[0]])
+    tip = origin + vector
+    size = min(12, length * 0.4)
+    base = tip - size * along
+    for width, stroke in ((5, ink(BLACK, 0.72)), (2.5, ink(colour))):
+        paint.add_line(tuple(origin + 4 * along), tuple(base + 0.3 * size * along), stroke, width)
+    wing = size * 0.42 * across
+    paint.add_triangle_filled(tuple(tip), tuple(base - wing), tuple(base + wing), ink(colour))
+
+
 class Viewer:
     def __init__(self, canvas, seed: int = 0, challenge: str = "city"):
         self.canvas = canvas
@@ -97,10 +116,12 @@ class Viewer:
         self.show = dict.fromkeys(
             ("Dish cameras", "Beams", "Sight lines", "True drones", "Uncertainty", "Trails", "Detections", "Speeds"), True)
         self.show["Predictions"] = False
+        self.show["Physics"] = False
         self.follow: int | None = None
         self.pov: int | None = None  # the dish whose camera fills the window
         self.goal_distance: float | None = None
         self.chase: int | None = None  # the real drone that the camera flies behind
+        self.inspected: int | None = None  # a simulated drone in the overview, independent of track IDs
         self.last_frame = time.perf_counter()
 
         self.renderer = gfx.WgpuRenderer(canvas)
@@ -145,6 +166,8 @@ class Viewer:
         self.picture_frames: dict[int, _DishFrame] = {}
         self.next_picture = 0
         self._build_scene()
+        self.wind = WindStreaks(sim.wind)
+        self.scene.add(self.wind)
         self._look(None)
         if self.setup.racing == 1:  # from high above, even a fast drone seems slow
             self._chase_next()
@@ -230,17 +253,25 @@ class Viewer:
         start = old.position if old else now.position - now.velocity * DT
         return start + (now.position - start) * self.blend
 
-    def _drone_pose(self, id: int) -> tuple[np.ndarray, np.ndarray]:
-        """Position and attitude, from the several poses that the physics records per step."""
-        positions, attitudes = self.after.drones[id]
-        if id in self.before.drones and self.before is not self.after:
-            last = self.before.drones[id]
-            positions, attitudes = np.r_[last[0][-1:], positions], np.r_[last[1][-1:], attitudes]
-        at = self.blend * (len(positions) - 1)
-        i = min(int(at), len(positions) - 2)
+    def _drone_sample(self, id: int, before: dict, after: dict) -> tuple[np.ndarray, ...]:
+        """Interpolate poses and loads on the same clock, including the previous step's last sample."""
+        values = after[id]
+        last = len(values[0]) - 1
+        at = self.blend * last
+        if id in before and self.before is not self.after:
+            at = self.blend * (last + 1) - 1
+            if at < 0:
+                return tuple(-at * old[-1] + (1 + at) * new[0] for old, new in zip(before[id], values))
+        i = int(np.floor(at))
         f = at - i
-        attitude = attitudes[i] * (1 - f) + attitudes[i + 1] * f
-        return positions[i] * (1 - f) + positions[i + 1] * f, attitude / np.linalg.norm(attitude)
+        return tuple(v[i] * (1 - f) + v[min(i + 1, last)] * f for v in values)
+
+    def _drone_pose(self, id: int) -> tuple[np.ndarray, np.ndarray]:
+        position, attitude = self._drone_sample(id, self.before.drones, self.after.drones)
+        return position, attitude / np.linalg.norm(attitude)
+
+    def _drone_forces(self, id: int) -> FlightForces:
+        return FlightForces(*self._drone_sample(id, self.before.forces, self.after.forces))
 
     def _update_scene(self) -> None:
         a, b, f = self.before, self.after, self.blend
@@ -266,7 +297,6 @@ class Viewer:
             marker.trail.visible = self.show["Trails"]
             marker.meshes[0].visible = self.chase is None  # from nearby, only the grid, or it would colour the whole view
 
-        self.dots.visible = self.show["Detections"]
         # Noise and false alarms can fall below the ground, where nothing should be drawn.
         groups = [d[d[:, 2] > 0] for d in self.recent]
         points = np.concatenate([np.full((1, 3), np.nan), *groups]).astype(np.float32)
@@ -292,7 +322,6 @@ class Viewer:
             rgba[:, 3] = np.linspace(0, 0.9 if drone.racing else 0.5, len(line)) ** 1.5
             points += [line, np.full((1, 3), np.nan)]  # the gap to the next one
             colours += [rgba, np.zeros((1, 4))]
-        self.streaks.visible = self.show["True drones"]
         self.streaks.geometry = gfx.Geometry(
             positions=np.concatenate(points).astype(np.float32), colors=np.concatenate(colours).astype(np.float32))
 
@@ -339,6 +368,7 @@ class Viewer:
 
     def _look(self, follow: int | None) -> None:
         """Fly to a track and stay with it, or back to the overview."""
+        self.show["Physics"] = False
         self.follow, self.pov, self.chase = follow, None, None
         self.camera.fov = LENS
         if follow is None:
@@ -352,8 +382,17 @@ class Viewer:
         if not ids:
             return
         self.follow = self.pov = self.goal_distance = None
-        self.chase = ids[(ids.index(self.chase) + 1) % len(ids)] if self.chase in ids else ids[0]
+        if self.show["Physics"] and self.chase is None and self.inspected in ids:
+            self.chase = self.inspected
+        else:
+            self.chase = ids[(ids.index(self.chase) + 1) % len(ids)] if self.chase in ids else ids[0]
         self.course = np.zeros(3)  # the smoothed velocity of the drone
+
+    def _toggle_physics(self) -> None:
+        """Keep the spectator's viewpoint. Only a chase camera moves in for a close-up."""
+        self.show["Physics"] = self.show["True drones"] and not self.show["Physics"]
+        if self.show["Physics"]:
+            self.pov = self.inspected = None
 
     def _fly_behind(self, elapsed: float) -> None:
         position = self._drone_pose(self.chase)[0]
@@ -362,6 +401,15 @@ class Viewer:
         fresh = not self.course.any()
         self.course += (velocity - self.course) * (1 if fresh else 1 - np.exp(-3 * elapsed * self.speed * (not self.paused)))
         speed = np.linalg.norm(self.course)
+        if self.show["Physics"]:
+            # Offset the camera sideways so that drag along the flight path is visible.
+            heading = np.arctan2(self.course[1], self.course[0])
+            forward = np.array([np.cos(heading), np.sin(heading), 0])
+            right = np.cross(forward, [0, 0, 1])
+            self.camera.local.position = position - 10 * forward + 16 * right + (0, 0, 7)
+            self.camera.look_at(position)
+            self.camera.fov = LENS
+            return
         ahead = np.array([*self.course[:2], 0.3 * self.course[2]]) + 1e-3
         ahead /= np.linalg.norm(ahead)
         self.camera.local.position = position - 26 * ahead + (0, 0, 9)
@@ -370,6 +418,7 @@ class Viewer:
 
     def _look_through(self, dish: int) -> None:
         """Fill the window with the camera of a dish, or leave it if it is already shown."""
+        self.show["Physics"] = False
         self.pov = None if self.pov == dish else dish
 
     def _update_cameras(self, elapsed: float) -> None:
@@ -435,11 +484,17 @@ class Viewer:
 
     def _set_dish_mode(self, on: bool) -> None:
         """Dish cameras show the plain world. What the tracker knows is drawn on top as a display."""
+        tracking = not on and not self.show["Physics"]
+        self.dots.visible = self.show["Detections"] and (on or tracking)
+        self.streaks.visible = self.show["True drones"] and (on or tracking or self.chase is None)
+        self.wind.visible = not on and self.show["Physics"] and self.chase is None and self.wind.speed > 0
+        if self.wind.visible:
+            self.wind.update(self.before.time + self.blend * (self.after.time - self.before.time))
         for station in self.stations:
-            station.beam.visible = self.show["Beams"] and not on
+            station.beam.visible = self.show["Beams"] and tracking
         for marker in self.markers.values():
-            marker.visible = not on
-        self.sight.visible = self.show["Sight lines"] and not on
+            marker.visible = tracking
+        self.sight.visible = self.show["Sight lines"] and tracking
         self.glow.visible = self.sight.visible and self.show["Predictions"]
         for drone in self.drones.values():
             drone.local.scale = (1, 1, 1)
@@ -457,7 +512,7 @@ class Viewer:
         if event.key in [str(i + 1) for i in range(len(self.dishes))]:
             self._look_through(int(event.key) - 1)
         action = {" ": self._toggle_pause, "n": self._add_drone, "r": self._restart, "c": self._chase_next,
-                  "Escape": lambda: self._look(None)}.get(event.key)
+                  "f": self._toggle_physics, "Escape": lambda: self._look(None)}.get(event.key)
         if action:
             action()
 
@@ -510,7 +565,9 @@ class Viewer:
     def _draw_gui(self) -> None:
         imgui.push_font(self.regular, 14)
         width, height = self.canvas.get_logical_size()
-        if self.pov is None:
+        if self.show["Physics"]:
+            self._draw_physics(width, height)
+        elif self.pov is None:
             if self.show["Predictions"]:
                 self._draw_predictions(self.camera, (0, 0, width, height))
             self._draw_tracks((0, 0, width, height))
@@ -585,6 +642,110 @@ class Viewer:
                 speed = 5 * round(3.6 * np.linalg.norm(track.velocity) / 5)
                 self._write(paint, x + 20, y + 1, f"{speed} KM/H", 12, ink(WHITE, 0.7))
 
+    def _inspect_drone(self, width, height, right, bottom) -> np.ndarray | None:
+        """Hover to change subjects. Stay with the same one until it goes out of sight."""
+        visible = {}
+        if self.drones:
+            places = np.array([drone.local.position for drone in self.drones.values()])
+            points, front = project(self.camera, (0, 0, width, height), places)
+            clear = self.buildings.clear(self.camera.world.position, places)
+            for id, (x, y), seen in zip(self.drones, points, front & clear):
+                if seen and PANEL + MARGIN < x < right - MARGIN and BAR + MARGIN < y < bottom - MARGIN:
+                    visible[id] = np.array([x, y])
+        if not visible:
+            self.inspected = None
+            return None
+        mouse = imgui.get_mouse_pos()
+        cursor = np.array([mouse.x, mouse.y])
+        nearest = min(visible, key=lambda id: np.linalg.norm(visible[id] - cursor))
+        if np.linalg.norm(visible[nearest] - cursor) < 24 and not imgui.is_mouse_down(0) and not imgui.is_mouse_down(1):
+            self.inspected = nearest
+        elif self.inspected not in visible:
+            centre = np.array([(PANEL + right) / 2, (BAR + bottom) / 2])
+            self.inspected = min(visible, key=lambda id: np.linalg.norm(visible[id] - centre))
+        return visible[self.inspected]
+
+    def _draw_physics(self, width: float, height: float) -> None:
+        """Show one force diagram, either in the orbit view or close behind the drone."""
+        paint = imgui.get_background_draw_list()
+        spectator = self.chase is None
+        right = self._thumbnails()[0][0] if self.show["Dish cameras"] else width
+        w, h = min(514, right - PANEL - 2 * MARGIN), 62
+        x, y = (PANEL + right - w) / 2, height - MARGIN - h
+        if w < 205:
+            return
+        paint.add_rect_filled((x, y), (x + w, y + h), ink(BLACK, 0.92))
+        paint.add_rect((x, y), (x + w, y + h), ink(WHITE, 0.16))
+        if spectator:
+            centre = self._inspect_drone(width, height, right, y)
+            if centre is None:
+                self._write(paint, x + 12, y + 12, f"CITY WIND   {self.wind.speed:.1f} m/s", 14, ink(WIND), True)
+                self._write(paint, x + 12, y + 32, "No drone in view", 14, ink(GREY))
+                return
+            id = self.inspected
+        else:
+            centre = np.array([width, height]) / 2
+            id = self.chase
+        loads = self._drone_forces(id)
+        self._draw_vectors(paint, id, centre, loads, height, right, y)
+        self._draw_loads(paint, id, loads, x, y, w, h)
+
+    def _draw_vectors(self, paint, id, centre, loads, height, right, bottom) -> None:
+        # Remove the component along the drone's sight line. This keeps the vectors
+        # aligned with the perspective view even when the drone is far off centre.
+        ray = self.drones[id].local.position - self.camera.world.position
+        forward = self.camera.world.forward
+        vectors = np.array([loads.thrust, loads.drag, WEIGHT, loads.wind])
+        plane = vectors - np.outer(vectors @ forward, ray) / (ray @ forward)
+        xy = plane @ self.camera.world.matrix[:3, :2] * [1, -1]
+        paint.push_clip_rect((PANEL, BAR), (right, bottom), True)
+        if self.chase is None:
+            scale = min(height / 690, 125 / max(1, np.max(np.abs(xy[:3]))))
+            paint.add_circle(tuple(centre), 13, ink(WHITE, 0.65), thickness=1.3)
+            draw_force(paint, centre, xy[3] * 11, WIND)  # m/s, separate from the newton scale
+        else:
+            room = np.minimum(centre - [PANEL, BAR], [right, bottom] - centre) - MARGIN
+            scale = min(height / 330, np.min(room / np.maximum(1, np.abs(xy[:3]).max(axis=0))))
+        if scale > 0:
+            for vector, colour in zip(xy[:3], FORCE_COLOURS):
+                draw_force(paint, centre, scale * vector, colour)
+        paint.pop_clip_rect()
+
+    def _draw_loads(self, paint, id, loads, x, y, w, h) -> None:
+        spectator = self.chase is None
+        racing = id in self.after.racing
+        forces = (loads.thrust, loads.drag, WEIGHT)
+        fields = [(label, f"{np.linalg.norm(force):.1f} N", colour)
+                  for label, force, colour in zip(("THRUST", "DRAG", "WEIGHT"), forces, FORCE_COLOURS)]
+        if w >= (390 if spectator else 354):
+            label = "HOVER TO PICK" if spectator else "PHYSICS  [F]"
+            fields.insert(0, (label, f"{'Racer' if racing else 'Camera'} {id}", WHITE))
+        if spectator and w >= 290:
+            fields.append(("LOCAL WIND", f"{np.linalg.norm(loads.wind):.1f} m/s", WIND))
+            if w >= 464:
+                fields.append(("CITY WIND", f"{self.wind.speed:.1f} m/s", WIND))
+        elif w >= 464:
+            tilt = np.degrees(np.arctan2(np.linalg.norm(loads.thrust[:2]), loads.thrust[2]))
+            fields.extend([("TILT", f"{tilt:.0f}°", WHITE), ("WIND", f"{np.linalg.norm(loads.wind):.1f} m/s", WHITE)])
+        inset = 12
+        if not spectator and w >= 265:
+            limit = MAX_ROTOR_THRUST * (RACING_THRUST if racing else 1)
+            self._draw_rotors(paint, x + 33, y + h / 2, loads.rotors / limit)
+            inset = 65
+        for i, (label, value, colour) in enumerate(fields):
+            left = x + inset + i * (w - inset) / len(fields)
+            self._write(paint, left, y + 13, label, 11, ink(colour), bold=True)
+            self._write(paint, left, y + 30, value, 16, bold=True)
+
+    def _draw_rotors(self, paint, x: float, y: float, loads: np.ndarray) -> None:
+        """A nose-up plan view. A full ring means the rotor is at its thrust limit."""
+        for load, (dx, dy) in zip(loads, ((-1, -1), (-1, 1), (1, 1), (1, -1))):
+            hub = (x + 11 * dx, y + 11 * dy)
+            paint.add_circle(hub, 7, ink(WHITE, 0.2), thickness=2.5)
+            paint.path_arc_to(hub, 7, -np.pi / 2, (2 * load - 0.5) * np.pi)
+            paint.path_stroke(ink(THRUST_COLOUR), 2.5)
+        paint.add_triangle_filled((x, y - 6), (x - 4, y + 4), (x + 4, y + 4), ink(WHITE))
+
     def _draw_flight(self, width: float, height: float) -> None:
         """How the drone flies that the camera stays with."""
         if self.chase in self.after.drones:
@@ -606,8 +767,9 @@ class Viewer:
         paint.add_rect((x, y), (x + w, y + h), ink(WHITE, 0.14))
         paint.add_rect_filled((x, y), (x + 3, y + h), ink(colour))
         heading = np.degrees(np.arctan2(velocity[0], velocity[1])) % 360
+        label = "FOLLOWING     [F] PHYSICS" if self.chase is not None and self.show["True drones"] else "FOLLOWING"
         self._draw_figures(paint, x + 18, y + 10, (
-            ("FOLLOWING", name, 170), ("SPEED KM/H", f"{3.6 * np.linalg.norm(velocity):.0f}", 95),
+            (label, name, 170), ("SPEED KM/H", f"{3.6 * np.linalg.norm(velocity):.0f}", 95),
             ("ALTITUDE M", f"{position[2]:.0f}", 95), ("HEADING", f"{heading:03.0f}", 80)))
 
     def _draw_figures(self, paint, x: float, y: float, figures) -> None:
@@ -883,8 +1045,24 @@ class Viewer:
         for i, name in enumerate(self.show):
             if i % 2:
                 imgui.same_line(150)
-            _, self.show[name] = imgui.checkbox("Predictions  [P]" if name == "Predictions" else name, self.show[name])
-        if self.show["Predictions"]:
+            if name == "Physics":
+                imgui.begin_disabled(not self.show["True drones"])
+                if imgui.checkbox("Physics  [F]", self.show[name])[0]:
+                    self._toggle_physics()
+                imgui.end_disabled()
+            else:
+                _, self.show[name] = imgui.checkbox("Predictions  [P]" if name == "Predictions" else name, self.show[name])
+                if name == "True drones" and not self.show[name]:
+                    self.show["Physics"] = False
+        if self.show["Physics"]:
+            if self.chase is None:
+                imgui.text_colored(tint(WIND), "Blue streaks show city wind at 8x.")
+                imgui.text_disabled("Hover a drone. C moves in close.")
+            else:
+                imgui.text_disabled("Rings show rotor load. C cycles drones.")
+        elif not self.show["True drones"]:
+            imgui.text_disabled("Enable True drones to see physics.")
+        if self.show["Predictions"] and not self.show["Physics"]:
             imgui.text_colored(tint(FORECAST), f"Dot  +1 s     Diamond  +{FORECAST_SECONDS} s")
             imgui.text_disabled("Follow a track to isolate its forecast.")
         imgui.set_next_item_width(160)

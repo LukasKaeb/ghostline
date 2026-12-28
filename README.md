@@ -23,6 +23,8 @@ uv run --locked ghostline fast --seed 201
 
 Press **Escape** for the overview, **P** for predictions and **4** to look through Dish 4. Around 30 seconds in, click **T-084** in the track table to follow the estimate. The clip above uses a compact display and a moving camera.
 
+From the overview, press **F** to [see the wind across the city](docs/guide.md#inspect-flight-forces). Hover over a drone to inspect its forces without moving the camera. Press **C** for a close-up.
+
 | [City overview](docs/assets/city.png) | [Dish 4 at the same instant](docs/assets/dish.png) |
 | --- | --- |
 | [![City with track estimates and four live dish cameras](docs/assets/city.png)](docs/assets/city.png) | [![Three contacts visible to the fourth dish, with one track behind a building](docs/assets/dish.png)](docs/assets/dish.png) |
