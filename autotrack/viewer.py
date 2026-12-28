@@ -1,6 +1,6 @@
 """Desktop 3D viewer: a native window, drawn on the GPU (Metal, Vulkan or DirectX 12).
 
-uv run autotrack [challenge] [--seed N]
+uv run ghostline [challenge] [--seed N]
 
 The simulation runs in a process of its own, a step ahead of the display. The display blends between
 the last two steps, so motion is smooth at any frame rate.
@@ -621,8 +621,10 @@ class Viewer:
         paint, s, scores = imgui.get_foreground_draw_list(), self.after, self.after.scores
         paint.add_rect_filled((0, 0), (width, BAR), ink(BLACK))
         paint.add_line((0, BAR), (width, BAR), ink(WHITE, 0.14))
-        paint.add_rect_filled((16, 19), (30, 33), ink(HIDDEN if self.paused else CONTACT))
-        self._write(paint, 40, 15, "AUTOTRACK", 20, bold=True)
+        colour = ink(HIDDEN if self.paused else CONTACT)
+        draw_brackets(paint, 26, 26, 10, colour, 2)
+        paint.add_circle_filled((26, 26), 3, colour)
+        self._write(paint, 48, 15, "GHOSTLINE", 20, bold=True)
         self._draw_figures(paint, PANEL + 16, 9, (
             ("TIME", f"{int(s.time) // 60:02}:{s.time % 60:04.1f}", 95),
             ("TRACKS / DRONES", f"{len(s.tracks)} / {len(s.drones)}", 125),
@@ -902,13 +904,13 @@ class Viewer:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="3D tracking simulation in a desktop window.")
+    parser = argparse.ArgumentParser(description="Ghostline 3D tracking simulation")
     parser.add_argument("challenge", nargs="?", default="city", choices=CHALLENGES, help="what makes the tracking hard")
     parser.add_argument("--seed", type=int, default=0, help="city and drones to use (default 0)")
     args = parser.parse_args()
     from rendercanvas.glfw import RenderCanvas, loop  # needs a display, so not at import time
 
-    canvas = RenderCanvas(size=(1440, 880), title="Autotrack", update_mode="continuous", max_fps=60)
+    canvas = RenderCanvas(size=(1440, 880), title="Ghostline", update_mode="continuous", max_fps=60)
     viewer = Viewer(canvas, args.seed, args.challenge)
     try:
         loop.run()

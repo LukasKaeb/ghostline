@@ -7,48 +7,6 @@ resolution-markers = [
 ]
 
 [[package]]
-name = "autotrack"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-]
-
-[package.optional-dependencies]
-viewer = [
-    { name = "glfw" },
-    { name = "imgui-bundle" },
-    { name = "pygfx" },
-    { name = "rendercanvas" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "autotrack", extra = ["viewer"] },
-    { name = "pytest" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "glfw", marker = "extra == 'viewer'", specifier = ">=2.11" },
-    { name = "imgui-bundle", marker = "extra == 'viewer'", specifier = ">=1.93" },
-    { name = "numpy", specifier = ">=2" },
-    { name = "pygfx", marker = "extra == 'viewer'", specifier = ">=0.18" },
-    { name = "rendercanvas", marker = "extra == 'viewer'", specifier = ">=3.1" },
-    { name = "scipy", specifier = ">=1.14" },
-]
-provides-extras = ["viewer"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "autotrack", extras = ["viewer"], editable = "." },
-    { name = "pytest", specifier = ">=8" },
-]
-
-[[package]]
 name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
@@ -167,6 +125,48 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/93/6f/fcc1789e42b8c6617c3112196d68e87bfe7d957d80812d3c24d639782dcb/freetype_py-2.5.1-py3-none-musllinux_1_1_aarch64.whl", hash = "sha256:cd3bfdbb7e1a84818cfbc8025fca3096f4f2afcd5d4641184bf0a3a2e6f97bbf", size = 1108180, upload-time = "2024-08-29T18:32:21.871Z" },
     { url = "https://files.pythonhosted.org/packages/2a/1b/161d3a6244b8a820aef188e4397a750d4a8196316809576d015f26594296/freetype_py-2.5.1-py3-none-musllinux_1_1_x86_64.whl", hash = "sha256:3c1aefc4f0d5b7425f014daccc5fdc7c6f914fb7d6a695cc684f1c09cd8c1660", size = 1106792, upload-time = "2024-08-29T18:32:23.134Z" },
     { url = "https://files.pythonhosted.org/packages/93/6e/bd7fbfacca077bc6f34f1a1109800a2c41ab50f4704d3a0507ba41009915/freetype_py-2.5.1-py3-none-win_amd64.whl", hash = "sha256:0b7f8e0342779f65ca13ef8bc103938366fecade23e6bb37cb671c2b8ad7f124", size = 814608, upload-time = "2024-08-29T18:32:24.648Z" },
+]
+
+[[package]]
+name = "ghostline"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+
+[package.optional-dependencies]
+viewer = [
+    { name = "glfw" },
+    { name = "imgui-bundle" },
+    { name = "pygfx" },
+    { name = "rendercanvas" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "ghostline", extra = ["viewer"] },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "glfw", marker = "extra == 'viewer'", specifier = ">=2.11" },
+    { name = "imgui-bundle", marker = "extra == 'viewer'", specifier = ">=1.93" },
+    { name = "numpy", specifier = ">=2" },
+    { name = "pygfx", marker = "extra == 'viewer'", specifier = ">=0.18" },
+    { name = "rendercanvas", marker = "extra == 'viewer'", specifier = ">=3.1" },
+    { name = "scipy", specifier = ">=1.14" },
+]
+provides-extras = ["viewer"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "ghostline", extras = ["viewer"], editable = "." },
+    { name = "pytest", specifier = ">=8" },
 ]
 
 [[package]]

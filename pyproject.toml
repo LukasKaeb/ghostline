@@ -1,7 +1,8 @@
 [project]
-name = "autotrack"
+name = "ghostline"
 version = "0.1.0"
-description = "Autonomous multi-target, multi-sensor tracking for simulations"
+description = "Multi-sensor tracking and trajectory forecasts in a simulated 3D city"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["numpy>=2", "scipy>=1.14"]
 
@@ -9,15 +10,19 @@ dependencies = ["numpy>=2", "scipy>=1.14"]
 viewer = ["pygfx>=0.18", "rendercanvas>=3.1", "glfw>=2.11", "imgui-bundle>=1.93"]
 
 [project.scripts]
+ghostline = "autotrack.viewer:main"
 autotrack = "autotrack.viewer:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "autotrack[viewer]"]
+dev = ["pytest>=8", "ghostline[viewer]"]
 
 [tool.uv.sources]
-autotrack = { workspace = true }
+ghostline = { workspace = true }
 
 [tool.uv.workspace]
+
+[tool.hatch.build.targets.wheel]
+packages = ["autotrack"]
 
 [build-system]
 requires = ["hatchling"]
