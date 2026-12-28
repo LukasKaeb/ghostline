@@ -1,0 +1,195 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="456" viewBox="0 0 1080 456" role="img" aria-labelledby="title description">
+  <title id="title">Share of drone observations matched to a confirmed track</title>
+  <desc id="description">Each line connects measurements on the same simulated city. Adaptive steering increased coverage in all 24 cities. Mean coverage was 90.0% with steering and 10.2% with the rotating sweep.</desc>
+  <style>
+    text {font-family: 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 17px; fill: #b7c5cb}
+    .key {font-weight: 600; font-size: 19px}
+    .rule {stroke: #344149; stroke-width: 1}
+    .pair {stroke: #586770; stroke-width: 2}
+  </style>
+  <rect width="1080" height="456" fill="#0b1013" rx="14"/>
+  <text x="34" y="46" style="fill:#f0f3f5; font-size:24px; font-weight:600">Tracking coverage</text>
+  <circle cx="441" cy="39" r="7" fill="#dff140"/>
+  <text x="460" y="46" class="key" style="fill:#dff140">Director · 90.0% mean</text>
+  <rect x="744" y="32" width="14" height="14" fill="#66dbff"/>
+  <text x="771" y="46" class="key" style="fill:#66dbff">Rotating sweep · 10.2% mean</text>
+  <path class="rule" d="M92 374.0H1044"/>
+  <text x="78" y="380.0" text-anchor="end">0%</text>
+  <path class="rule" d="M92 302.75H1044"/>
+  <text x="78" y="308.75" text-anchor="end">25%</text>
+  <path class="rule" d="M92 231.5H1044"/>
+  <text x="78" y="237.5" text-anchor="end">50%</text>
+  <path class="rule" d="M92 160.25H1044"/>
+  <text x="78" y="166.25" text-anchor="end">75%</text>
+  <path class="rule" d="M92 89.0H1044"/>
+  <text x="78" y="95.0" text-anchor="end">100%</text>
+  <g transform="translate(108 0)">
+    <title>Seed 201 · Director 78.4% · Sweep 2.5%</title>
+    <path d="M0 150.45V366.81" class="pair"/>
+    <circle cy="150.45" r="6" fill="#dff140"/>
+    <rect x="-5" y="361.81" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">201</text>
+  </g>
+  <g transform="translate(148 0)">
+    <title>Seed 202 · Director 93.7% · Sweep 9.9%</title>
+    <path d="M0 107.04V345.81" class="pair"/>
+    <circle cy="107.04" r="6" fill="#dff140"/>
+    <rect x="-5" y="340.81" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">202</text>
+  </g>
+  <g transform="translate(188 0)">
+    <title>Seed 203 · Director 81.9% · Sweep 1.1%</title>
+    <path d="M0 140.45V370.76" class="pair"/>
+    <circle cy="140.45" r="6" fill="#dff140"/>
+    <rect x="-5" y="365.76" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">203</text>
+  </g>
+  <g transform="translate(228 0)">
+    <title>Seed 204 · Director 86.9% · Sweep 3.2%</title>
+    <path d="M0 126.21V364.84" class="pair"/>
+    <circle cy="126.21" r="6" fill="#dff140"/>
+    <rect x="-5" y="359.84" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">204</text>
+  </g>
+  <g transform="translate(268 0)">
+    <title>Seed 205 · Director 92.9% · Sweep 6.9%</title>
+    <path d="M0 109.16V354.41" class="pair"/>
+    <circle cy="109.16" r="6" fill="#dff140"/>
+    <rect x="-5" y="349.41" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">205</text>
+  </g>
+  <g transform="translate(308 0)">
+    <title>Seed 206 · Director 94.9% · Sweep 8.1%</title>
+    <path d="M0 103.66V350.88" class="pair"/>
+    <circle cy="103.66" r="6" fill="#dff140"/>
+    <rect x="-5" y="345.88" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">206</text>
+  </g>
+  <g transform="translate(348 0)">
+    <title>Seed 207 · Director 91.2% · Sweep 18.8%</title>
+    <path d="M0 114.09V320.44" class="pair"/>
+    <circle cy="114.09" r="6" fill="#dff140"/>
+    <rect x="-5" y="315.44" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">207</text>
+  </g>
+  <g transform="translate(388 0)">
+    <title>Seed 208 · Director 91.2% · Sweep 4.2%</title>
+    <path d="M0 114.09V362.16" class="pair"/>
+    <circle cy="114.09" r="6" fill="#dff140"/>
+    <rect x="-5" y="357.16" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">208</text>
+  </g>
+  <g transform="translate(428 0)">
+    <title>Seed 209 · Director 74.5% · Sweep 3.1%</title>
+    <path d="M0 161.73V365.26" class="pair"/>
+    <circle cy="161.73" r="6" fill="#dff140"/>
+    <rect x="-5" y="360.26" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">209</text>
+  </g>
+  <g transform="translate(468 0)">
+    <title>Seed 210 · Director 95.9% · Sweep 15.8%</title>
+    <path d="M0 100.56V329.04" class="pair"/>
+    <circle cy="100.56" r="6" fill="#dff140"/>
+    <rect x="-5" y="324.04" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">210</text>
+  </g>
+  <g transform="translate(508 0)">
+    <title>Seed 211 · Director 89.0% · Sweep 14.7%</title>
+    <path d="M0 120.43V332.14" class="pair"/>
+    <circle cy="120.43" r="6" fill="#dff140"/>
+    <rect x="-5" y="327.14" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">211</text>
+  </g>
+  <g transform="translate(548 0)">
+    <title>Seed 212 · Director 81.4% · Sweep 5.5%</title>
+    <path d="M0 142.14V358.21" class="pair"/>
+    <circle cy="142.14" r="6" fill="#dff140"/>
+    <rect x="-5" y="353.21" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">212</text>
+  </g>
+  <g transform="translate(588 0)">
+    <title>Seed 213 · Director 93.2% · Sweep 21.2%</title>
+    <path d="M0 108.31V313.67" class="pair"/>
+    <circle cy="108.31" r="6" fill="#dff140"/>
+    <rect x="-5" y="308.67" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">213</text>
+  </g>
+  <g transform="translate(628 0)">
+    <title>Seed 214 · Director 95.1% · Sweep 25.6%</title>
+    <path d="M0 103.09V301.13" class="pair"/>
+    <circle cy="103.09" r="6" fill="#dff140"/>
+    <rect x="-5" y="296.13" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">214</text>
+  </g>
+  <g transform="translate(668 0)">
+    <title>Seed 215 · Director 83.2% · Sweep 15.5%</title>
+    <path d="M0 136.78V329.74" class="pair"/>
+    <circle cy="136.78" r="6" fill="#dff140"/>
+    <rect x="-5" y="324.74" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">215</text>
+  </g>
+  <g transform="translate(708 0)">
+    <title>Seed 216 · Director 93.8% · Sweep 4.8%</title>
+    <path d="M0 106.62V360.33" class="pair"/>
+    <circle cy="106.62" r="6" fill="#dff140"/>
+    <rect x="-5" y="355.33" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">216</text>
+  </g>
+  <g transform="translate(748 0)">
+    <title>Seed 217 · Director 89.3% · Sweep 12.7%</title>
+    <path d="M0 119.59V337.78" class="pair"/>
+    <circle cy="119.59" r="6" fill="#dff140"/>
+    <rect x="-5" y="332.78" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">217</text>
+  </g>
+  <g transform="translate(788 0)">
+    <title>Seed 218 · Director 95.0% · Sweep 3.5%</title>
+    <path d="M0 103.24V363.99" class="pair"/>
+    <circle cy="103.24" r="6" fill="#dff140"/>
+    <rect x="-5" y="358.99" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">218</text>
+  </g>
+  <g transform="translate(828 0)">
+    <title>Seed 219 · Director 97.6% · Sweep 15.6%</title>
+    <path d="M0 95.77V329.46" class="pair"/>
+    <circle cy="95.77" r="6" fill="#dff140"/>
+    <rect x="-5" y="324.46" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">219</text>
+  </g>
+  <g transform="translate(868 0)">
+    <title>Seed 220 · Director 91.0% · Sweep 4.1%</title>
+    <path d="M0 114.51V362.44" class="pair"/>
+    <circle cy="114.51" r="6" fill="#dff140"/>
+    <rect x="-5" y="357.44" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">220</text>
+  </g>
+  <g transform="translate(908 0)">
+    <title>Seed 221 · Director 94.2% · Sweep 10.1%</title>
+    <path d="M0 105.63V345.11" class="pair"/>
+    <circle cy="105.63" r="6" fill="#dff140"/>
+    <rect x="-5" y="340.11" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">221</text>
+  </g>
+  <g transform="translate(948 0)">
+    <title>Seed 222 · Director 89.0% · Sweep 8.7%</title>
+    <path d="M0 120.29V349.33" class="pair"/>
+    <circle cy="120.29" r="6" fill="#dff140"/>
+    <rect x="-5" y="344.33" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">222</text>
+  </g>
+  <g transform="translate(988 0)">
+    <title>Seed 223 · Director 94.2% · Sweep 10.9%</title>
+    <path d="M0 105.49V342.99" class="pair"/>
+    <circle cy="105.49" r="6" fill="#dff140"/>
+    <rect x="-5" y="337.99" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">223</text>
+  </g>
+  <g transform="translate(1028 0)">
+    <title>Seed 224 · Director 92.8% · Sweep 19.5%</title>
+    <path d="M0 109.44V318.47" class="pair"/>
+    <circle cy="109.44" r="6" fill="#dff140"/>
+    <rect x="-5" y="313.47" width="10" height="10" fill="#66dbff"/>
+    <text y="404" text-anchor="middle" style="font-size:15px">224</text>
+  </g>
+  <text x="568" y="436" text-anchor="middle">City seed</text>
+</svg>

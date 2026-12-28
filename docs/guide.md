@@ -1,0 +1,134 @@
+# Ghostline field guide
+
+[Overview](../README.md) · [Benchmark methods and data](benchmarks.md) · [Tracking API](#use-the-tracker-in-a-simulation)
+
+## Try a flight
+
+Run these commands from the repository root with [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv run --locked ghostline
+uv run --locked ghostline fast --seed 201
+uv run --locked ghostline swarm
+```
+
+The desktop viewer uses [pygfx](https://pygfx.org) through WebGPU. It needs a windowing system and a compatible graphics backend such as Metal, Vulkan or DirectX 12. The underlying tracker runs with NumPy and SciPy. To run without a display, generate a 2D replay and open the resulting HTML file in a browser.
+
+```sh
+uv run --locked --no-dev python -m autotrack.demo --seed 0 --out replay.html
+```
+
+The replay compares a rotating sweep with autonomous steering and draws the autonomous run. Drag the time slider to inspect any scan. The [original demo video](../showcase.mp4) records an earlier version of the desktop interface under its previous name, Autotrack.
+
+## Read the viewer
+
+![City overview with the live track table and the four dish cameras](assets/city.png)
+
+Four dishes sit at the corners of a one-kilometre square. The flight model integrates thrust, rotor lag, attitude, drag and gusts every 10 milliseconds. Each dish takes a scan every quarter second.
+
+The white camera drones cruise at roughly 30–60 km/h. Red racing drones can reach 140 km/h. Their streaks cover two seconds of flight. The tracker estimates velocity without knowing the drone type. Turn off **True drones** under **Display** to see how much the system can infer from scans alone.
+
+| Control | Effect |
+| --- | --- |
+| Drag, right-drag, scroll | Orbit, pan and zoom |
+| Click a track row | Follow the estimate and isolate its forecast |
+| `C` | Fly behind a simulated drone. Press again to cycle. |
+| `1`–`4` or click a thumbnail | Look through a dish |
+| `P` | Toggle forecasts |
+| Space | Pause or resume |
+| `N` | Add a drone without telling the tracker |
+| `R` | Restart the current scenario |
+| Escape | Return to the overview |
+
+Use **Settings** to choose the scenario, drone mix, city seed, obstacles, dishes and wind. **Display** controls overlays and playback speed.
+
+A white marker shows a track estimate. It turns orange when the tracker believes every dish is blocked. The uncertainty region grows during a gap. If uncertainty gets too large, the estimate disappears from the table. The tracker can restore the old ID when later detections strongly favour the same drone.
+
+### Look through a dish
+
+![Dish 4 with three active contacts, their forecast ellipses and one blocked track](assets/dish.png)
+
+These two screenshots show the same instant, 30 seconds into racing city 201. Dish 4 sees T-008, T-006 and T-084. T-001 is behind a building. The highlighted rows show which estimates came from this dish's latest scan.
+
+The white outline marks the scan area and the cross marks its centre. Yellow guides run from the bottom of the view to the estimated position of each contact. An orange guide stops at the wall. Labels show estimated range and speed. Under **Display**, **Beams** controls the outline and **Sight lines** controls the guides.
+
+### Follow a prediction
+
+Press `P` or enable **Display → Predictions**. The blue dot marks one second ahead and the diamond marks two. The ellipse shows the motion model's projected two-sigma uncertainty at the diamond. It does not account for the learned correction. The yellow guide fades over 0.75 seconds after the last contact.
+
+**Mean error** averages the distance from each two-second forecast to the actual position of the drone matched at forecast time. Selecting a track replaces the mean with its latest error. A dash means no matched forecast is due. A dish view shows predictions for its own contacts unless you select a particular track.
+
+### What the forecast can use
+
+The forecast starts with the tracker's straight-flight and turning models. When the estimated speed exceeds 16 m/s on consecutive scans, the viewer blends in a learned forecast. The blend reaches full strength at 20 m/s. The highest sustained speed stays with that continuous track. A fresh track starts with empty history even if it recovers an old ID.
+
+The [predictor](../autotrack/forecast.py) uses sensor-derived estimates relative to the city centre, uncertainty and contact history. Its recurrent network learns offsets from constant velocity. Flight plans, true positions and future observations stay out of inference. Only the overlay changes. Steering and tracking continue to use the filter.
+
+The [bundled weights](../autotrack/forecast.npz) run on the CPU. The optional [training script](../scripts/train_forecast.py) uses MLX on Apple silicon and **overwrites the weights** after training on 79 simulations. Use a separate checkout if you want to keep the reference model.
+
+```sh
+uv run --with mlx==0.33.0 python scripts/train_forecast.py
+```
+
+## Challenges
+
+Pass a scenario name to `uv run ghostline` or choose one in **Settings**. The tracker uses the same initial configuration across all scenarios.
+
+| Scenario | What changes | How the tracker responds |
+| --- | --- | --- |
+| `city`, `maze` | Towers block sight lines. In the maze, drones fly lower among more buildings. | Empty scans rule out parts of the visible area. Blocked areas remain plausible. |
+| `crossing`, `swarm` | Several drones can produce a single return. | Association weighs explanations that include groups of tracks. |
+| `evasive` | Frequent sharp turns | The motion model switches between cruising and turning. |
+| `fast` | Racing drones fly up to 40 m/s and turn at up to 1.4 g. | Higher observed speeds allow for harder turns. |
+| `crowd` | Twenty drones share four dishes. | The director prioritises scans by expected information gain and slew time. |
+| `clutter`, `weak` | Ten times as many false alarms, or roughly half the detections missed | The tracker learns each sensor's false alarm and detection rates. |
+| `glint` | About 15% of readings have larger errors. | Unlikely measurements carry less weight. |
+| `misaligned` | Each dish has a fixed pointing error. | The tracker compares observations across dishes to estimate biases. |
+| `outage` | Dishes go silent without notice. | The tracker reduces trust in sensors that miss expected contacts. |
+| `storm` | Crossings, clutter, bias, outliers, missed detections and an outage coincide. | Several failure modes test the same tracker at once. |
+
+## Use the tracker in a simulation
+
+Ghostline keeps the `autotrack` Python namespace and command alias for compatibility. This example runs 10 seconds of the 3D city without starting the viewer.
+
+```python
+from autotrack.city import DT, build_city
+
+world, system = build_city(seed=201, challenge="city")
+for _ in range(round(10 / DT)):
+    world.advance(DT)
+    tracks = system.step(world.time, world.scan)
+
+for track in tracks:
+    print(track.id, track.position, track.velocity, track.position_sigma)
+```
+
+To bring your own simulation, supply a callback taking a sensor and returning one row per detection in the format of `sensor.measure`. A 2D angular sensor returns range and azimuth. A 3D one adds elevation. An empty list means no detection. Without steerable sensors, call `tracker.update(time, sensor, detections)` directly. Keep separate copies of the simulated sensor parameters because the tracker updates its estimates on the `Sensor` objects.
+
+See [the 2D setup](../autotrack/demo.py) for a complete example using `TrackingSystem`, `Director`, `Tracker` and `AngularSensor`.
+
+## Settings that matter
+
+| Setting | Meaning |
+| --- | --- |
+| `Kinematic.agility` | How hard targets manoeuvre. Too low loses turning targets, too high makes tracks noisier. |
+| `Kinematic.prior_sigmas` | Typical speed. `Wandering` expects harder turns from targets that fly faster than that. Add a second value, the typical acceleration, for a constant-acceleration model. This and `agility` also take one value per axis, for targets that climb slowly. |
+| `Wandering` instead of `Kinematic` | For targets that turn often and may be hidden for long. Speed stays bounded while unseen. |
+| `Switching(straight, turning)` | Runs two of these models side by side, for targets that mostly keep their course and turn now and then. Smooth in straight flight, quick in turns. |
+| `AngularSensor.obstacles` | The boxes that block the view. The tracker must know them to tell "hidden" from "gone". |
+| `Tracker.lost_sigma` | Position uncertainty up to which an unseen track is reported. Its id is remembered for longer. |
+| `Sensor.pd`, `false_alarms`, sigmas | What the sensors should be like. The tracker finds out by itself how they really behave. |
+| `Sensor.resolution` | Targets closer than this many sigmas in every component show up as one detection. A rough guess is enough. |
+| `Director.search_weight`, `priority` | Balance between finding new targets and refining known ones, and between tracks. |
+
+## Source map
+
+| Modules | Responsibility |
+| --- | --- |
+| [Flight](../autotrack/flight.py), [city](../autotrack/city.py), [simulation](../autotrack/sim.py) | Physics, scenarios and synthetic observations |
+| [Sensors](../autotrack/sensors.py), [obstacles](../autotrack/obstacles.py), [calibration](../autotrack/calibration.py) | Measurement models, visibility and bias estimation |
+| [Filter](../autotrack/filter.py), [association](../autotrack/association.py), [tracker](../autotrack/tracker.py) | Cubature Kalman filter, competing assignments and track lifecycle |
+| [System](../autotrack/system.py), [director](../autotrack/director.py) | Scan loop and sensor steering |
+| [Forecast](../autotrack/forecast.py), [session](../autotrack/session.py) | Per-track inference, delayed evaluation and snapshots |
+| [Viewer](../autotrack/viewer.py), [models](../autotrack/models.py) | Cameras, controls and 3D geometry |
+| [Metrics](../autotrack/metrics.py), [benchmark](../autotrack/benchmark.py) | Matching, scoring and reproducible scenario runs |

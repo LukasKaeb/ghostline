@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="456" viewBox="0 0 1080 456" role="img" aria-labelledby="title desc">
+  <title id="title">How Ghostline builds and checks a track</title>
+  <desc id="desc">The city produces noisy observations through four dishes. The tracker feeds the next scan decision and the forecast. Only the simulator, viewer and scoring code have access to true positions.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 8 4 0 8Z" fill="#bbc6ca"/>
+    </marker>
+    <marker id="lime" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 8 4 0 8Z" fill="#dff140"/>
+    </marker>
+    <style>
+      text {font-family: 'Segoe UI', Helvetica, Arial, sans-serif; fill: #f0f3f5}
+      .label {font-weight: 600; font-size: 22px}
+      .detail {font-size: 17px; fill: #c1cbd0}
+      .tag {font-family: 'DejaVu Sans Mono', monospace; font-size: 15px; letter-spacing: 1.5px}
+      .box {fill: #171e22; stroke: #39454c; stroke-width: 1.5}
+      .wire {fill: none; stroke: #bbc6ca; stroke-width: 2; marker-end: url(#arrow)}
+      .control {fill: none; stroke: #dff140; stroke-width: 2; marker-end: url(#lime)}
+      .icon {fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round}
+    </style>
+  </defs>
+  <rect width="1080" height="456" rx="14" fill="#0b1013"/>
+  <g text-anchor="middle">
+    <rect x="418" y="24" width="244" height="78" rx="10" fill="#1e2518" stroke="#718033"/>
+    <text x="540" y="56" class="label" style="fill:#dff140">Director</text>
+    <text x="540" y="82" class="detail">Plan the next scan</text>
+    <path d="M691 138V75Q691 63 679 63H666" class="control"/>
+    <path d="M418 63H401Q389 63 389 75V134" class="control"/>
+    <text x="348" y="68" class="tag" style="fill:#dff140">AIM</text>
+    <text x="788" y="68" class="tag" style="fill:#dff140">TRACK STATE</text>
+    <path d="M244 219H292" class="wire"/>
+    <path d="M504 219H552" class="wire"/>
+    <path d="M764 219H812" class="wire"/>
+    <g transform="translate(24 138)">
+      <rect width="220" height="162" class="box" rx="10"/>
+      <g transform="translate(85 18)" class="icon" stroke="#e9ecea">
+        <path d="M2 42H48M5 42V20H17M17 42V4H32V42M32 14H44V42M23 13H26M23 21H26M23 29H26"/>
+      </g>
+      <text x="110" y="94" class="label">City</text>
+      <text x="110" y="121" class="detail">Flight physics</text>
+      <text x="110" y="143" class="detail">Wind and buildings</text>
+    </g>
+    <g transform="translate(296 138)">
+      <rect width="208" height="162" class="box" rx="10"/>
+      <g transform="translate(79 18)" class="icon" stroke="#dff140">
+        <path d="M4 10Q0 45 37 40ZM21 25L34 11M20 39L14 47H32M38 5Q44 6 45 12M37 0Q49 1 50 13"/>
+        <circle cx="34" cy="11" r="2" fill="#dff140"/>
+      </g>
+      <text x="104" y="94" class="label">Four dishes</text>
+      <text x="104" y="121" class="detail">Noisy angles</text>
+      <text x="104" y="143" class="detail">and ranges</text>
+    </g>
+    <g transform="translate(556 138)">
+      <rect width="208" height="162" class="box" rx="10"/>
+      <g transform="translate(79 18)" class="icon" stroke="#e9ecea">
+        <path d="M6 17V5H18M32 5H44V17M6 31V43H18M32 43H44V31"/>
+        <circle cx="25" cy="24" r="5" fill="#e9ecea"/>
+      </g>
+      <text x="104" y="94" class="label">Tracker</text>
+      <text x="104" y="121" class="detail">Associate returns</text>
+      <text x="104" y="143" class="detail">and update beliefs</text>
+    </g>
+    <g transform="translate(816 138)">
+      <rect width="240" height="162" rx="10" fill="#10232c" stroke="#356176" stroke-width="1.5"/>
+      <g transform="translate(95 18)" class="icon" stroke="#66dbff">
+        <circle cx="4" cy="39" r="3" fill="#66dbff"/>
+        <path d="M5 38Q21 14 38 11" stroke-dasharray="4 5"/>
+        <path d="M43 4L50 11 43 18 36 11Z"/>
+      </g>
+      <text x="120" y="94" class="label" style="fill:#66dbff">Forecast</text>
+      <text x="120" y="121" class="detail">Track history</text>
+      <text x="120" y="143" class="detail">to +1 s and +2 s</text>
+    </g>
+    <path class="wire" d="M134 300V378Q134 390 146 390H438" stroke-dasharray="6 5"/>
+    <text x="282" y="374" class="detail">Simulated positions</text>
+    <path class="wire" d="M660 300V347"/>
+    <path class="wire" d="M936 300V378Q936 390 924 390H882"/>
+    <rect class="box" x="442" y="351" width="436" height="78" rx="10"/>
+    <text x="660" y="382" class="label">Viewer and scoring</text>
+    <text x="660" y="408" class="detail">Draw the scene and measure errors</text>
+  </g>
+</svg>

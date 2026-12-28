@@ -1,0 +1,51 @@
+# Tracking benchmarks
+
+[Ghostline](../README.md) · [Raw scores](results/director.csv) · [Sweep baseline](results/sweep.csv) · [Metric definitions](../autotrack/metrics.py)
+
+## What changes when the dishes choose where to look?
+
+Each dish has a 30° field of view and can turn at up to 90° per second. A rotating sweep can miss a drone simply because it is looking down the wrong street. The [director](../autotrack/director.py) compares the expected information gain from revisiting a track with the chance of finding a new drone. It accounts for the time to turn and the areas the other dishes plan to cover.
+
+![Coverage for the director and the rotating sweep on 24 paired city seeds](assets/coverage.svg)
+
+The director averaged **90.0% coverage**, compared with **10.2%** for the sweep. The difference was positive on every seed, ranging from 67.7 to 91.5 percentage points. Matched position RMSE also fell from 14.37 m to 4.85 m.
+
+The [sweep](../autotrack/demo.py) rotates all four dishes in azimuth at maximum speed and alternates between two elevations on successive revolutions. The two policies use the same tracker, sensor specifications, buildings, weather and flight paths for each city seed. Random draws for scans are separate from the flight simulation. Different pointing directions naturally produce different observations.
+
+This baseline makes a full turn every four seconds. The dishes sit at the city corners, so much of each revolution looks outside the flight area. The comparison measures the advantage over that particular scanning pattern. A sweep restricted to the city sector would be a stronger baseline.
+
+## Challenge results
+
+Each row averages 24 runs. Each run lasts 70 simulated seconds with 280 scans per dish. The **same ID** column counts individual occlusion episodes, summed across cities.
+
+| Scenario | Coverage | IDF1 | Position RMSE | 2 s mean error | Forecasts scored | Same ID after cover |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard city | 90.0% | 0.933 | 4.85 m | 7.67 m | 42,286 | 83 / 90 |
+| Low flight in a maze | 65.6% | 0.739 | 6.24 m | 9.12 m | 30,799 | 76 / 98 |
+| Racing | 84.8% | 0.798 | 6.89 m | 21.03 m | 39,806 | 143 / 218 |
+| Combined faults | 82.9% | 0.793 | 7.93 m | 17.63 m | 49,667 | 40 / 106 |
+
+The maze hides enough drones that the tracker has fewer matches to forecast from. Its 9.12 m forecast error describes only those matches. Racing produces more matches but larger errors when a drone turns unexpectedly. In the combined faults scenario, the tracker can often estimate a position while losing the identity of the drone behind it.
+
+### How to read the scores
+
+- **Coverage** is the fraction of simulated drone observations matched to a confirmed track. At each scan, [the scorer](../autotrack/metrics.py) finds a one-to-one assignment with distances capped at 30 m. It rejects matches at or above that limit. An estimate can count even during an occlusion.
+- **IDF1** uses one assignment of track IDs to drone IDs over the whole run. It rewards following the same drone consistently. A value of 1 is perfect.
+- **Position RMSE** is the root mean square of matched 3D distances. The separate `error` column in the CSV is a per-drone score that also charges 15 m for each miss and false track.
+- **Two-second mean error** is the mean 3D distance between a forecast and the original drone eight scans later. [The evaluator](../autotrack/session.py) fixes the match at forecast time. Subsequent loss of contact or a changed ID cannot erase a poor prediction. Each city has equal weight in the reported mean. Forecast counts are totals.
+- **Same ID after cover** counts a success when a previously matched drone is hidden from every dish for at least one second and has the original ID three seconds after it emerges. If the drone disappears again before that check, the gap continues. Episodes still pending at the end do not count.
+- **Other CSV fields** report unmatched tracks per true drone observation (`false_rate`), ID changes per drone-minute (`switches`) and the share of matches inside the estimated 95% region (`honest`). The console also reports median step time, which varies by machine.
+
+## Reproduce the results
+
+The reference runs use Python 3.12.3 on Linux x86-64, NumPy 2.5.5 and SciPy 1.18.1 from the [lockfile](../uv.lock). Seeds 201–224 are outside the 79 simulations in the [training list](../scripts/train_forecast.py). All measurements are from simulation. The benchmark never supplies future observations, true positions or flight plans to the forecaster.
+
+From the repository root, run the following commands. The CSVs are written to the current directory so the reference files stay intact.
+
+```sh
+export OPENBLAS_NUM_THREADS=1
+uv run --locked --python 3.12 python -m autotrack.benchmark city maze fast storm --seeds 201-224 --jobs 8 --csv director.csv
+uv run --locked --python 3.12 python -m autotrack.benchmark city --seeds 201-224 --jobs 8 --sweep --csv sweep.csv
+```
+
+For a quick check, use `--seeds 201 --jobs 1`. Reducing the worker count only changes how many cities run in parallel. Different platforms and numerical libraries can change borderline associations. The raw files make those differences visible at the level of a single city.
