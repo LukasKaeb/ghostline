@@ -1,0 +1,142 @@
+"""The 3D scenario: drones fly among tall buildings, watched by four dishes at the corners.
+
+Each challenge adds one thing that makes tracking hard. The tracker is never told which one it faces.
+"""
+
+from dataclasses import dataclass
+from math import floor
+
+import numpy as np
+
+from .director import Director
+from .filter import Kinematic, Switching, Wandering
+from .flight import CLEARANCE, Drone, FlightSimulation
+from .obstacles import Obstacles
+from .sensors import AngularSensor
+from .sim import Flaws
+from .system import TrackingSystem
+from .tracker import Tracker
+
+SIZE, HEIGHT = 1000.0, 400.0
+DT = 0.25  # time between scans
+DISH_HEIGHT = 35.0
+FLIGHT_BOX = np.array([[80, 80, 40], [920, 920, 240]], float)
+
+
+@dataclass(frozen=True)
+class Challenge:
+    """What the simulation is like. The window can change some of it."""
+
+    title: str
+    drones: int = 6
+    arrivals: int = 2
+    formation: str | None = None  # "pairs" weave around each other, a "swarm" stays close together
+    cruise: tuple[float, float] = (8.0, 16.0)
+    patience: float = np.inf  # seconds until a drone changes course on the way
+    agility: float = 5.0
+    racing: float = 0.0  # share of racing drones. The rest are camera drones, and the three lines above are about them
+    buildings: int = 11
+    building_heights: tuple[float, float] = (90.0, 250.0)
+    ceiling: float = FLIGHT_BOX[1, 2]
+    wind: float = 4.0  # m/s, plus gusts
+    dishes: int = 4
+    flaws: Flaws = Flaws()
+
+
+RACING = {"cruise": (20.0, 40.0), "patience": 6.0, "agility": 14.0}
+CHALLENGES = {
+    "city": Challenge("Normal flight"),
+    "maze": Challenge("Low flight among more buildings", buildings=15, building_heights=(150, 250), ceiling=100),
+    "crossing": Challenge("Pairs that keep crossing", arrivals=0, formation="pairs", flaws=Flaws(merge=2)),
+    "swarm": Challenge("Swarm in close formation", arrivals=0, formation="swarm", flaws=Flaws(merge=2)),
+    "evasive": Challenge("Fast drones that dodge", cruise=(14, 20), patience=2.5, agility=8.0),
+    "fast": Challenge("Fast racing drones", racing=1),
+    "crowd": Challenge("Twenty drones", drones=16, arrivals=4),
+    "clutter": Challenge("Ten times the false alarms", flaws=Flaws(false_alarms=3)),
+    "weak": Challenge("Dishes miss half of the drones", flaws=Flaws(pd=0.45)),
+    "glint": Challenge("Every seventh reading is far off", flaws=Flaws(glint=0.15)),
+    "misaligned": Challenge("Dishes that point slightly wrong", flaws=Flaws(bias=2.5)),
+    "outage": Challenge("Dishes that fail unnoticed", flaws=Flaws(outages=((0, 15, 45), (2, 40, 70)))),
+    "storm": Challenge(
+        "A bit of everything", drones=8, arrivals=2, formation="pairs", cruise=(12, 20), patience=8,
+        flaws=Flaws(pd=0.7, false_alarms=1, bias=1.2, glint=0.05, merge=2, outages=((1, 25, 45),))),
+}
+
+
+def make_buildings(rng, count: int = 11, heights: tuple[float, float] = (90, 250)) -> Obstacles:
+    """Buildings on a street grid, with some lots left empty."""
+    lots = np.stack(np.meshgrid([200, 400, 600, 800], [200, 400, 600, 800]), axis=-1).reshape(-1, 2)
+    centres = lots[rng.permutation(len(lots))[:count]] + rng.uniform(-12, 12, (count, 2))
+    half = rng.uniform(30, 48, (count, 2))
+    return Obstacles(np.c_[centres - half, np.zeros(count)], np.c_[centres + half, rng.uniform(*heights, count)])
+
+
+def make_drone(
+    id: int, rng, buildings: Obstacles, arriving: bool = False, start: float = 0.0, challenge: Challenge = CHALLENGES["city"],
+    racing: bool | None = None,
+) -> Drone:
+    """Starts hovering inside the city, or outside it if the drone is `arriving`. The challenge decides the type if `racing` is None."""
+    if racing is None:
+        racing = floor(id * challenge.racing) > floor((id - 1) * challenge.racing)  # spreads them evenly
+    skill = RACING if racing else {name: getattr(challenge, name) for name in RACING}
+    keep_out = buildings.inflated(CLEARANCE)
+    while True:
+        position = rng.uniform(FLIGHT_BOX[0], [*FLIGHT_BOX[1, :2], challenge.ceiling])
+        if arriving:
+            side = rng.integers(2)
+            position[side] = rng.choice([-60.0, SIZE + 60.0])
+        if not keep_out.contains(position[None])[0]:
+            break
+    return Drone(id, position, np.zeros(3), start=start, cruise=rng.uniform(*skill["cruise"]),
+                 heading=rng.uniform(-np.pi, np.pi), patience=skill["patience"], agility=skill["agility"], racing=racing)
+
+
+def form_up(drones: list[Drone], formation: str, rng) -> None:
+    """Pairs: the second drone swings from side to side of the first. Swarm: a grid 14 m apart."""
+    leaders = drones[::2] if formation == "pairs" else drones[:1]
+    for i, drone in enumerate(drones):
+        if any(drone is leader for leader in leaders):
+            continue
+        if formation == "pairs":
+            leader = drones[i - 1]
+            across, phase, rate = rng.uniform(-np.pi, np.pi), rng.uniform(-np.pi, np.pi), rng.uniform(0.4, 0.7)
+
+            def offset(time, across=across, phase=phase, rate=rate):
+                return np.array([*(35 * np.sin(rate * time + phase) * np.array([np.cos(across), np.sin(across)])), 4.0])
+        else:
+            leader = drones[0]
+            place = 14.0 * np.array([-(i // 2 + i % 2) / 2, (i // 2) * (-1) ** i, i % 2 * 0.5])
+
+            def offset(time, place=place):
+                return place
+        drone.leader, drone.offset = leader, offset
+        drone.cruise = 1.3 * leader.cruise
+        drone.position = leader.position + offset(0.0)
+
+
+def build_city(
+    seed: int, director_type: type[Director] = Director, challenge: str | Challenge = "city",
+) -> tuple[FlightSimulation, TrackingSystem]:
+    rng, c = np.random.default_rng(seed), CHALLENGES.get(challenge, challenge)
+    buildings = make_buildings(rng, c.buildings, c.building_heights)
+    drones = [make_drone(i + 1, rng, buildings, challenge=c) for i in range(c.drones)]
+    if c.formation:
+        form_up(drones, c.formation, rng)
+    drones += [
+        make_drone(c.drones + 1 + i, rng, buildings, arriving=True, start=20.0 + 15 * i, challenge=c)
+        for i in range(c.arrivals)]
+    dishes = [
+        AngularSensor(
+            (x, y, DISH_HEIGHT), max_range=1300, fov=np.radians(30), range_sigma=3, angle_sigma=np.radians(0.5),
+            slew_rate=np.radians(90), pointing=(azimuth, 0.2), pd=0.9, false_alarms=0.3, obstacles=buildings)
+        for x, y, azimuth in ((0, 0, 0.8), (SIZE, 0, 2.4), (SIZE, SIZE, -2.4), (0, SIZE, -0.8))[: c.dishes]
+    ]
+    director = director_type([[0, 0, 0], [SIZE, SIZE, 300]], cells=12, aims=5)
+    # Drones climb slowly. Gusts hardly move them off a straight course, but a turn soon changes all of the velocity.
+    speed = (10.0, 10.0, 3.0)
+    motion = Switching(Kinematic(3, 0.5, (speed,)), Wandering(3, (7.0, 7.0, 2.0), (speed,), memory=4.0))
+    # Beyond 40 m the tracker no longer knows which street the drone is in.
+    tracker = Tracker(motion, lost_sigma=40)
+    flight_box = [FLIGHT_BOX[0], [*FLIGHT_BOX[1, :2], c.ceiling]]
+    wind = c.wind * np.array([1, 0.375, 0])
+    return FlightSimulation(drones, buildings, flight_box, seed, wind, flaws=c.flaws), TrackingSystem(tracker, dishes, director)

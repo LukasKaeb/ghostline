@@ -1,0 +1,920 @@
+"""Desktop 3D viewer: a native window, drawn on the GPU (Metal, Vulkan or DirectX 12).
+
+uv run autotrack [challenge] [--seed N]
+
+The simulation runs in a process of its own, a step ahead of the display. The display blends between
+the last two steps, so motion is smooth at any frame rate.
+"""
+
+import argparse
+import time
+from collections import deque
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+import numpy as np
+import pygfx as gfx
+import imgui_bundle
+import pylinalg as la
+from imgui_bundle import imgui
+from pygfx.renderers.wgpu.engine.update import ensure_wgpu_object
+from wgpu.utils.imgui import ImguiRenderer
+
+from .city import CHALLENGES, DT, HEIGHT, SIZE, Challenge, build_city
+from .models import (
+    BLACK, CONTACT, DRONE_COLOURS, GREY, HIDDEN, WHITE, Building, Drone, Station, TrackMarker, make_land, make_streets,
+    see_through)
+from .session import FORECAST_SECONDS, RemoteSession, Snapshot, TrackView
+
+CENTRE = np.array([SIZE / 2, SIZE / 2, HEIGHT * 0.25])
+OVERVIEW = np.array([0.6, -1.03, 0.82]) * SIZE  # camera position relative to the centre
+DETECTION_STEPS = 4  # how many steps a detection stays visible while it fades
+DISH_PIXELS = (600, 400)  # size of the small dish pictures
+MARGIN = 14  # between the panels and the window edge
+PANEL = 300  # width of the panel on the left
+BAR = 52  # height of the bar at the top
+LENS = 45  # degrees
+FORECAST = "#66dbff"
+BEAM_FADE = 0.75  # simulated seconds after the last contact
+TYPES = {"Camera drones": 0.0, "Racing drones": 1.0, "Both": 0.5}  # share of racing drones
+
+
+@dataclass
+class _DishFrame:
+    """Keep the overlay with its picture while the other thumbnails refresh."""
+
+    aim: np.ndarray
+    rim: np.ndarray
+    tracks: dict[int, tuple[TrackView, np.ndarray]]
+    lines: dict[int, tuple[np.ndarray, str, float]]  # endpoint, colour, opacity
+
+    def contact_colour(self, id: int) -> str:
+        line = self.lines.get(id)
+        return line[1] if line else CONTACT
+
+
+def mix_angle(a, b, f):
+    return a + ((b - a + np.pi) % (2 * np.pi) - np.pi) * f
+
+
+def direction(azimuth, elevation) -> np.ndarray:
+    return np.array([np.cos(elevation) * np.cos(azimuth), np.cos(elevation) * np.sin(azimuth), np.sin(elevation)])
+
+
+def tint(colour: str, alpha: float = 1.0) -> imgui.ImVec4:
+    return imgui.ImVec4(*gfx.Color(colour).rgb, alpha)
+
+
+def ink(colour: str, alpha: float = 1.0) -> int:
+    return imgui.get_color_u32(tint(colour, alpha))
+
+
+def project(camera, rect, points) -> tuple[np.ndarray, np.ndarray]:
+    """Window coordinates inside `rect`, which shows the camera's picture, and whether each point is in front of it."""
+    x, y, w, h = rect
+    points = np.atleast_2d(points)
+    ndc = la.vec_transform(points, camera.camera_matrix)
+    front = (points - camera.world.position) @ camera.world.forward > 1
+    return np.stack([x + (ndc[:, 0] + 1) / 2 * w, y + (1 - ndc[:, 1]) / 2 * h], axis=1), front
+
+
+def draw_brackets(paint, x: float, y: float, r: float, colour: int, thickness: float = 1.5) -> None:
+    """The four corners of a square."""
+    for i in (-1, 1):
+        for j in (-1, 1):
+            corner = (x + i * r, y + j * r)
+            paint.add_line(corner, (x + i * r * 0.45, corner[1]), colour, thickness)
+            paint.add_line(corner, (corner[0], y + j * r * 0.45), colour, thickness)
+
+
+class Viewer:
+    def __init__(self, canvas, seed: int = 0, challenge: str = "city"):
+        self.canvas = canvas
+        self.seed, self.setup = seed, CHALLENGES[challenge]  # as chosen in the settings
+        self.running = self.seed, self.setup
+        self.session = RemoteSession(seed, challenge)
+        self.speed, self.paused = 1.0, False
+        self.show = dict.fromkeys(
+            ("Dish cameras", "Beams", "Sight lines", "True drones", "Uncertainty", "Trails", "Detections", "Speeds"), True)
+        self.show["Predictions"] = False
+        self.follow: int | None = None
+        self.pov: int | None = None  # the dish whose camera fills the window
+        self.goal_distance: float | None = None
+        self.chase: int | None = None  # the real drone that the camera flies behind
+        self.last_frame = time.perf_counter()
+
+        self.renderer = gfx.WgpuRenderer(canvas)
+        self.camera = gfx.PerspectiveCamera(LENS, depth_range=(2, 12000))
+        self.camera.world.reference_up = (0, 0, 1)
+        self.camera.local.position = CENTRE + OVERVIEW
+        self.controller = gfx.OrbitController(self.camera, target=CENTRE, register_events=self.renderer)
+        self.orbit_damping = self.controller.damping
+        self.gui = ImguiRenderer(self.renderer.device, canvas)
+        self.picture_refs: list = []
+        self._begin(self.session.step().result())
+        self.gui.set_gui(self._draw_gui)
+        self._style_gui()
+        self.renderer.add_event_handler(self._on_key, "key_down")
+        self.renderer.add_event_handler(self._on_wheel, "wheel")
+        canvas.request_draw(self.frame)
+
+    # Simulation
+
+    def _begin(self, first: Snapshot) -> None:
+        """Show a simulation from its first step on."""
+        sim, system = build_city(self.seed, challenge=self.setup)  # only for what never changes: buildings and dishes
+        self.buildings, self.dishes = sim.obstacles, system.sensors
+        self.running = self.seed, self.setup
+        self.commands: list[tuple] = []  # for the next step
+        self.before = self.after = first
+        self.blend = 0.0
+        self.upcoming = self.session.step()
+        self.gaze = first.aims.copy()  # where the dish cameras look: the aims, smoothed because dishes jump about
+        # Wider than the beam. The near plane cuts away the dish itself.
+        *self.dish_cameras, self.pov_camera = (
+            gfx.PerspectiveCamera(46, depth_range=(25, 12000)) for _ in range(len(self.dishes) + 1))
+        for camera in (*self.dish_cameras, self.pov_camera):
+            camera.world.reference_up = (0, 0, 1)
+        # The small dish pictures. Drawing the scene is the expensive part, so each frame renews only one.
+        for picture in self.picture_refs:
+            self.gui.backend.unregister_texture(picture)
+        self.pictures = [gfx.Texture(dim=2, size=(*DISH_PIXELS, 1), format="rgba8unorm") for _ in self.dishes]
+        # Textures are written in linear colour, but the panel expects display colour.
+        self.dish_renderers = [gfx.WgpuRenderer(picture, gamma_correction=1 / 2.2) for picture in self.pictures]
+        self.picture_refs = []
+        self.picture_frames: dict[int, _DishFrame] = {}
+        self.next_picture = 0
+        self._build_scene()
+        self._look(None)
+        if self.setup.racing == 1:  # from high above, even a fast drone seems slow
+            self._chase_next()
+
+    def _advance(self, elapsed: float) -> None:
+        if self.paused:
+            return
+        self.blend += elapsed * self.speed / DT
+        while self.blend >= 1:
+            if not self.upcoming.done():
+                self.blend = 1.0  # the simulation is behind, so hold the picture until it catches up
+                return
+            self.before, self.after = self.after, self.upcoming.result()
+            commands, self.commands = self.commands, []
+            self.upcoming = self.session.step(commands)
+            self.blend -= 1
+            self._step_shown()
+
+    def _step_shown(self) -> None:
+        for id, drone in self.drones.items():
+            if id in self.before.drones:
+                drone.path.extend(self.before.drones[id][0])
+        for id, track in self.before.tracks.items():
+            if id in self.markers:
+                self.markers[id].path.append((track.position, self._hidden(track)))
+        self.recent.append(self.before.detections)
+        if self.follow is not None and self.follow not in self.after.tracks:
+            self.follow = None
+
+    def _hidden(self, track: TrackView) -> bool:
+        """No dish sees it, and buildings are the reason."""
+        return track.unseen > 0 and len(track.blocked_for) == len(self.dishes)
+
+    # Scene
+
+    def _build_scene(self) -> None:
+        self.scene = scene = gfx.Scene()
+        scene.add(gfx.Background(None, gfx.BackgroundMaterial("#191d1f", "#050607")))
+        scene.add(gfx.AmbientLight("#ffffff", 0.7))
+        sun = gfx.DirectionalLight("#ffffff", 2.4, cast_shadow=True)
+        sun.local.position = CENTRE + np.array([-500, -350, 900])
+        sun.target.local.position = CENTRE
+        sun.shadow.camera.width = sun.shadow.camera.height = 1.5 * SIZE
+        sun.shadow.camera.depth_range = (10, 2500)
+        sun.shadow.bias = 0.0005
+        scene.add(sun, make_land(), make_streets())
+        self.blocks = [Building(lo, hi) for lo, hi in zip(self.buildings.lo, self.buildings.hi)]
+        scene.add(*self.blocks)
+
+        lines = []
+        for f in np.linspace(0, SIZE, 11):
+            lines += [(f, 0, 1), (f, SIZE, 1), (0, f, 1), (SIZE, f, 1)]
+        scene.add(gfx.Line(
+            gfx.Geometry(positions=np.float32(lines)),
+            gfx.LineSegmentMaterial(1, color=WHITE, **see_through(0.1))))
+
+        self.stations = [Station(dish) for dish in self.dishes]
+        scene.add(*self.stations)
+        self.drones: dict[int, Drone] = {}
+        self.markers: dict[int, TrackMarker] = {}
+        self.recent: deque = deque(maxlen=DETECTION_STEPS)
+        nothing = gfx.Geometry(positions=np.full((2, 3), np.nan, np.float32), colors=np.ones((2, 4), np.float32))
+        self.dots = gfx.Points(nothing, gfx.PointsMaterial(4, color_mode="vertex", **see_through(1)))
+        self.sight = gfx.Line(nothing, gfx.LineSegmentMaterial(1.2, color_mode="vertex", **see_through(1)))
+        self.glow = gfx.Line(nothing, gfx.LineSegmentMaterial(7, color_mode="vertex", **see_through(0.18)))
+        self.streaks = gfx.Line(nothing, gfx.LineMaterial(4, color_mode="vertex", **see_through(1)))
+        self.streaks.render_order = 1  # over the trails of the tracks
+        scene.add(self.dots, self.glow, self.sight, self.streaks)
+        self.glass = np.zeros(len(self.blocks), bool)
+
+    def _sync(self, pool: dict, wanted, make) -> None:
+        """Create objects for new ids and remove those whose id is gone. `make` gets the id."""
+        for id in pool.keys() - wanted.keys():
+            self.scene.remove(pool.pop(id))
+        for id in wanted.keys() - pool.keys():
+            pool[id] = make(id)
+            self.scene.add(pool[id])
+
+    def _track_position(self, id: int) -> np.ndarray:
+        """Where to draw a track of the `after` snapshot at this moment."""
+        now = self.after.tracks[id]
+        old = self.before.tracks.get(id)
+        start = old.position if old else now.position - now.velocity * DT
+        return start + (now.position - start) * self.blend
+
+    def _drone_pose(self, id: int) -> tuple[np.ndarray, np.ndarray]:
+        """Position and attitude, from the several poses that the physics records per step."""
+        positions, attitudes = self.after.drones[id]
+        if id in self.before.drones and self.before is not self.after:
+            last = self.before.drones[id]
+            positions, attitudes = np.r_[last[0][-1:], positions], np.r_[last[1][-1:], attitudes]
+        at = self.blend * (len(positions) - 1)
+        i = min(int(at), len(positions) - 2)
+        f = at - i
+        attitude = attitudes[i] * (1 - f) + attitudes[i + 1] * f
+        return positions[i] * (1 - f) + positions[i + 1] * f, attitude / np.linalg.norm(attitude)
+
+    def _update_scene(self) -> None:
+        a, b, f = self.before, self.after, self.blend
+        self.aims = mix_angle(a.aims, b.aims, f)
+        for station, aim in zip(self.stations, self.aims):
+            station.aim(*aim)
+
+        self._sync(self.drones, b.drones, lambda id: Drone(id in b.racing))
+        for id, drone in self.drones.items():
+            drone.local.position, drone.local.rotation = self._drone_pose(id)
+            drone.visible = self.show["True drones"]
+        self._update_streaks()
+
+        self._sync(self.markers, b.tracks, lambda id: TrackMarker())
+        for id, marker in self.markers.items():
+            track = b.tracks[id]
+            hidden = self._hidden(track)
+            cov = track.cov
+            if id in a.tracks:
+                cov = a.tracks[id].cov * (1 - f) + cov * f
+            marker.place(self._track_position(id), cov, hidden)
+            marker.ellipsoid.visible = self.show["Uncertainty"]
+            marker.trail.visible = self.show["Trails"]
+            marker.meshes[0].visible = self.chase is None  # from nearby, only the grid, or it would colour the whole view
+
+        self.dots.visible = self.show["Detections"]
+        # Noise and false alarms can fall below the ground, where nothing should be drawn.
+        groups = [d[d[:, 2] > 0] for d in self.recent]
+        points = np.concatenate([np.full((1, 3), np.nan), *groups]).astype(np.float32)
+        colours = np.tile(np.float32(gfx.Color(WHITE).rgba), (len(points), 1))
+        ages = np.repeat(np.arange(len(groups))[::-1] + f, [len(g) for g in groups])
+        colours[1:, 3] = np.clip(1 - ages / DETECTION_STEPS, 0, 1)
+        self.dots.geometry = gfx.Geometry(positions=points, colors=colours)
+        self._update_sight_lines()
+
+        # Buildings between the camera and the drone that it stays with turn to glass.
+        self.glass = np.zeros(len(self.blocks), bool)
+        if self.chase in self.drones or self.follow is not None:
+            place = self._track_position(self.follow) if self.chase is None else self._drone_pose(self.chase)[0]
+            self.glass = np.isfinite(self.buildings.hits(self.camera.local.position, place[None])[0])
+
+    def _update_streaks(self) -> None:
+        """Where each drone was in the last moments. The faster it flies, the longer the streak."""
+        points, colours = [np.full((2, 3), np.nan)], [np.zeros((2, 4))]
+        for id, drone in self.drones.items():
+            flown = self.after.drones[id][0]
+            line = np.array([*drone.path, *flown[: int(self.blend * len(flown))], drone.local.position])
+            rgba = np.tile((*gfx.Color(DRONE_COLOURS[drone.racing]).rgb, 0.0), (len(line), 1))
+            rgba[:, 3] = np.linspace(0, 0.9 if drone.racing else 0.5, len(line)) ** 1.5
+            points += [line, np.full((1, 3), np.nan)]  # the gap to the next one
+            colours += [rgba, np.zeros((1, 4))]
+        self.streaks.visible = self.show["True drones"]
+        self.streaks.geometry = gfx.Geometry(
+            positions=np.concatenate(points).astype(np.float32), colors=np.concatenate(colours).astype(np.float32))
+
+    def _update_sight_lines(self) -> None:
+        """Join current contacts in yellow. Obstructed lines end at the first wall in orange."""
+        points, colours = [np.full((2, 3), np.nan)], [np.zeros((2, 4))]
+        tracks = {id: (track, self._track_position(id)) for id, track in self.after.tracks.items()}
+        self.dish_frames = [
+            _DishFrame(aim, station.points[1:] + dish.position, tracks, {})
+            for aim, station, dish in zip(self.aims, self.stations, self.dishes)]
+
+        predictions = self.show["Predictions"]
+        for id, (track, position) in tracks.items():
+            explain = id == self.follow or self._hidden(track)
+            old = self.before.tracks.get(id)
+            for i, dish in enumerate(self.dishes):
+                if predictions:
+                    start = max(0, 1 - old.contact_age[i] / BEAM_FADE) if old else 0
+                    end = max(0, 1 - track.contact_age[i] / BEAM_FADE)
+                    alpha = start + (end - start) * self.blend
+                else:
+                    alpha = 0.6 if track.contact_age[i] == 0 else 0
+                if not alpha and not (explain and i in track.blocked_for):
+                    continue
+                hit = self.buildings.first_hit(dish.position, position[None])[0]
+                blocked = np.isfinite(hit)
+                tip = dish.position + (position - dish.position) * hit if blocked else position
+                colour = HIDDEN if blocked else CONTACT
+                # The overview also explains hidden tracks that this dish never saw.
+                if alpha:
+                    live = track.contact_age[i] == 0
+                    self.dish_frames[i].lines[id] = (tip, colour if live or blocked else GREY, alpha)
+                if blocked and explain:
+                    alpha = 0.8 if id == self.follow else 0.4
+                elif not alpha:
+                    continue
+                points.append(np.array([dish.position, tip]))
+                colours.append(np.tile((*gfx.Color(colour).rgb, alpha), (2, 1)))
+        self.sight.geometry = gfx.Geometry(
+            positions=np.concatenate(points).astype(np.float32), colors=np.concatenate(colours).astype(np.float32))
+        self.glow.geometry = self.sight.geometry
+
+    # Cameras
+
+    def _look(self, follow: int | None) -> None:
+        """Fly to a track and stay with it, or back to the overview."""
+        self.follow, self.pov, self.chase = follow, None, None
+        self.camera.fov = LENS
+        if follow is None:
+            self.goal_distance = float(np.linalg.norm(OVERVIEW))
+        else:
+            self.goal_distance = max(260.0, 9 * self.after.tracks[follow].sigma)
+
+    def _chase_next(self) -> None:
+        """Fly behind a real drone, or behind the next one. Racing drones come first."""
+        ids = sorted(self.after.drones, key=lambda id: (id not in self.after.racing, id))
+        if not ids:
+            return
+        self.follow = self.pov = self.goal_distance = None
+        self.chase = ids[(ids.index(self.chase) + 1) % len(ids)] if self.chase in ids else ids[0]
+        self.course = np.zeros(3)  # the smoothed velocity of the drone
+
+    def _fly_behind(self, elapsed: float) -> None:
+        position = self._drone_pose(self.chase)[0]
+        flown = self.after.drones[self.chase][0]
+        velocity = (flown[-1] - flown[0]) / (DT * (len(flown) - 1) / len(flown))
+        fresh = not self.course.any()
+        self.course += (velocity - self.course) * (1 if fresh else 1 - np.exp(-3 * elapsed * self.speed * (not self.paused)))
+        speed = np.linalg.norm(self.course)
+        ahead = np.array([*self.course[:2], 0.3 * self.course[2]]) + 1e-3
+        ahead /= np.linalg.norm(ahead)
+        self.camera.local.position = position - 26 * ahead + (0, 0, 9)
+        self.camera.look_at(position + 25 * ahead)
+        self.camera.fov = LENS + min(speed, 40)  # a wide view makes the surroundings rush by
+
+    def _look_through(self, dish: int) -> None:
+        """Fill the window with the camera of a dish, or leave it if it is already shown."""
+        self.pov = None if self.pov == dish else dish
+
+    def _update_cameras(self, elapsed: float) -> None:
+        self.gaze = mix_angle(self.gaze, self.aims, 1 - np.exp(-5 * elapsed * self.speed * (not self.paused)))
+        self.controller.enabled = self.pov is None and self.chase is None
+        # A damped zoom reuses the camera position from wheel-down while the track moves away.
+        self.controller.damping = 0 if self.follow is not None else self.orbit_damping
+        if self.chase is not None:
+            if self.chase in self.after.drones:
+                self._fly_behind(elapsed)
+            else:
+                self._look(None)
+            return
+        if self.follow is None and self.goal_distance is None:
+            return
+        ease = 1 - np.exp(-5 * elapsed)
+        target = self.controller.target
+        goal = CENTRE if self.follow is None else self._track_position(self.follow)
+        offset = self.camera.local.position - target
+        distance = np.linalg.norm(offset)
+        if self.goal_distance is not None:
+            offset *= 1 + (self.goal_distance / distance - 1) * ease
+            arrived = np.linalg.norm(goal - target) < 5 and abs(self.goal_distance / distance - 1) < 0.02
+            if arrived:
+                self.goal_distance = None
+        target = target + (goal - target) * ease
+        self.camera.local.position = target + offset
+        self.controller.target = target
+
+    def _thumbnails(self) -> list[tuple[float, float, float, float]]:
+        """Where the small dish pictures go: x, y, width, height."""
+        if not self.show["Dish cameras"]:
+            return []
+        width, height = self.canvas.get_logical_size()
+        n, gap = len(self.dishes), 8
+        h = min((height - BAR - 2 * MARGIN - (n - 1) * gap) / n, 180, 0.18 * width)
+        w = h * DISH_PIXELS[0] / DISH_PIXELS[1]
+        return [(width - MARGIN - w, BAR + MARGIN + i * (h + gap), w, h) for i in range(n)]
+
+    def _render(self) -> None:
+        self._set_dish_mode(True)
+        if self.show["Dish cameras"]:
+            for i in range(len(self.dishes)) if not self.picture_refs else [self.next_picture]:
+                self._point_camera(i, self.dish_cameras[i])
+                self.dish_renderers[i].render(self.scene, self.dish_cameras[i])
+                self.picture_frames[i] = self.dish_frames[i]
+            self.next_picture = (self.next_picture + 1) % len(self.dishes)
+            if not self.picture_refs:
+                self.picture_refs = [self.gui.backend.register_texture(ensure_wgpu_object(p).create_view()) for p in self.pictures]
+        if self.pov is None:
+            self._set_dish_mode(False)
+            for drone in self.drones.values():  # large from afar, so that it can be seen, and small from nearby
+                distance = np.linalg.norm(drone.local.position - self.camera.local.position)
+                drone.local.scale = (np.clip(distance / 900, 0.2, 1),) * 3
+            self.renderer.render(self.scene, self.camera)
+        else:
+            self._point_camera(self.pov, self.pov_camera)
+            self.renderer.render(self.scene, self.pov_camera)
+
+    def _point_camera(self, i: int, camera) -> None:
+        camera.local.position = self.dishes[i].position
+        camera.look_at(self.dishes[i].position + direction(*self.gaze[i]))
+
+    def _set_dish_mode(self, on: bool) -> None:
+        """Dish cameras show the plain world. What the tracker knows is drawn on top as a display."""
+        for station in self.stations:
+            station.beam.visible = self.show["Beams"] and not on
+        for marker in self.markers.values():
+            marker.visible = not on
+        self.sight.visible = self.show["Sight lines"] and not on
+        self.glow.visible = self.sight.visible and self.show["Predictions"]
+        for drone in self.drones.values():
+            drone.local.scale = (1, 1, 1)
+        for block, glass in zip(self.blocks, self.glass):
+            block.material = block.ghost if glass and not on else block.solid
+
+    # Input
+
+    def _on_wheel(self, event) -> None:
+        self.goal_distance = None  # the user takes over the zoom
+
+    def _on_key(self, event) -> None:
+        if event.key == "p":
+            self.show["Predictions"] = not self.show["Predictions"]
+        if event.key in [str(i + 1) for i in range(len(self.dishes))]:
+            self._look_through(int(event.key) - 1)
+        action = {" ": self._toggle_pause, "n": self._add_drone, "r": self._restart, "c": self._chase_next,
+                  "Escape": lambda: self._look(None)}.get(event.key)
+        if action:
+            action()
+
+    def _toggle_pause(self) -> None:
+        self.paused = not self.paused
+
+    def _add_drone(self, racing: bool | None = None) -> None:
+        self.commands.append(("add_drone", racing))
+
+    def _restart(self) -> None:
+        """Start again, with the current settings."""
+        self.paused = False
+        self._begin(self.session.step([("restart", self.seed, self.setup)]).result())
+
+    # Panels
+
+    def _style_gui(self) -> None:
+        folder = Path(imgui_bundle.__file__).parent / "assets/fonts/Roboto"
+        self.regular, self.bold = (
+            imgui.get_io().fonts.add_font_from_file_ttf(str(folder / f"Roboto-{name}.ttf"), 14) for name in ("Regular", "Bold"))
+        style, c = imgui.get_style(), imgui.Col_
+        style.window_rounding = style.frame_rounding = style.tab_rounding = style.grab_rounding = style.popup_rounding = 0
+        style.scrollbar_rounding = 0
+        style.window_border_size = style.frame_border_size = 1
+        style.window_padding, style.frame_padding = (16, 14), (8, 5)
+        style.item_spacing, style.cell_padding = (8, 8), (4, 4)
+        style.grab_min_size = 6
+        for colour, alpha, names in (
+            (WHITE, 1, (c.text,)), (GREY, 1, (c.text_disabled,)),
+            (BLACK, 0.94, (c.window_bg,)), (BLACK, 1, (c.popup_bg,)),
+            (WHITE, 0.14, (c.border, c.separator, c.table_border_light, c.table_border_strong)),
+            (WHITE, 0.05, (c.frame_bg, c.button, c.tab, c.table_row_bg_alt, c.table_header_bg)),
+            (WHITE, 0.14, (c.frame_bg_hovered, c.frame_bg_active, c.button_hovered, c.tab_hovered, c.header_hovered)),
+            (WHITE, 0.25, (c.button_active, c.header_active, c.header, c.tab_selected, c.checkbox_selected_bg)),
+            (CONTACT, 1, (c.check_mark, c.slider_grab, c.slider_grab_active, c.tab_selected_overline)),
+            (BLACK, 0, (c.table_row_bg, c.scrollbar_bg)),
+        ):
+            for name in names:
+                style.set_color_(name, tint(colour, alpha))
+
+    def _write(self, paint, x: float, y: float, text: str, size: float = 14, colour: int | None = None, bold: bool = False) -> float:
+        """Draw text at any place. Returns where it ends."""
+        font = self.bold if bold else self.regular
+        paint.add_text(font, size, (x, y), ink(WHITE) if colour is None else colour, text)
+        imgui.push_font(font, size)
+        end = x + imgui.calc_text_size(text).x
+        imgui.pop_font()
+        return end
+
+    def _draw_gui(self) -> None:
+        imgui.push_font(self.regular, 14)
+        width, height = self.canvas.get_logical_size()
+        if self.pov is None:
+            if self.show["Predictions"]:
+                self._draw_predictions(self.camera, (0, 0, width, height))
+            self._draw_tracks((0, 0, width, height))
+            self._draw_flight(width, height)
+        else:
+            self._draw_dish_display(self.pov, (0, 0, width, height), large=True)
+        for i, rect in enumerate(self._thumbnails()):
+            self._draw_dish_display(i, rect, large=False)
+            self._thumbnail_button(i, rect)
+        self._draw_bar(width)
+        self._draw_panel(height)
+        imgui.pop_font()
+
+    def _draw_predictions(self, camera, rect) -> None:
+        """The dashed path is a forecast. Only the marker for the current scan gets a sight line."""
+        paint, blue = imgui.get_background_draw_list(), ink(FORECAST)
+        for id, track in self.after.tracks.items():
+            if self.follow is not None and id != self.follow:
+                continue
+            if self.pov is not None and self.follow is None and self.pov not in track.seen_by:
+                continue
+            old = self.before.tracks.get(id, track)
+            path = old.forecast * (1 - self.blend) + track.forecast * self.blend
+            # Project one-metre offsets to get the local scale and orientation of the uncertainty ellipse.
+            points, front = project(camera, rect, np.vstack((self._track_position(id), path, path[-1] + np.eye(3))))
+            if not front.all():
+                continue
+            line = points[:-3]
+            x, y = line[-1]
+            if self.show["Uncertainty"]:
+                cov = old.forecast_cov * (1 - self.blend) + track.forecast_cov * self.blend
+                scale = (points[-3:] - line[-1]).T
+                values, axes = np.linalg.eigh(scale @ cov @ scale.T)
+                radii = 2 * np.sqrt(values.clip(0))
+                angle = np.arctan2(axes[1, 0], axes[0, 0])
+                if radii[1] < rect[3]:  # the chase camera can be inside the uncertainty region
+                    paint.add_ellipse_filled((x, y), tuple(radii), ink(FORECAST, 0.06), angle)
+                    paint.add_ellipse((x, y), tuple(radii), ink(FORECAST, 0.5), angle)
+            for p, q in zip(line, line[1:]):
+                steps = min(100, max(1, round(np.linalg.norm(q - p) / 9)))
+                step = (q - p) / steps
+                for j in range(steps):
+                    paint.add_line(tuple(p + j * step), tuple(p + (j + 0.6) * step), blue, 2)
+            paint.add_circle_filled(tuple(line[1]), 2.5, blue)
+            paint.add_quad((x, y - 6), (x + 6, y), (x, y + 6), (x - 6, y), blue, 2)
+
+        x, y = PANEL + MARGIN, BAR + MARGIN + (76 if self.pov is not None else 0)
+        scores = self.after.scores
+        error = scores["forecast_mae"] if self.follow is None else self.after.forecast_errors.get(self.follow, np.nan)
+        label = "MEAN ERROR" if self.follow is None else f"T-{self.follow:03} LAST ERROR"
+        value = f"{error:.1f} M" if np.isfinite(error) else "—"
+        paint.add_rect_filled((x, y), (x + 296, y + 32), ink(BLACK, 0.89))
+        paint.add_rect_filled((x, y), (x + 3, y + 32), blue)
+        self._write(paint, x + 12, y + 9, f"FORECAST  +{FORECAST_SECONDS} S", 13, blue, bold=True)
+        self._write(paint, x + 126, y + 10, label, 11, ink(GREY))
+        self._write(paint, x + 236, y + 9, value, 13, bold=True)
+
+    def _draw_tracks(self, rect) -> None:
+        """A symbol and a name for each track in the main picture."""
+        paint = imgui.get_background_draw_list()
+        for id, track in self.after.tracks.items():
+            [(x, y)], [front] = project(self.camera, rect, self._track_position(id))
+            if not front:
+                continue
+            hidden, chosen = self._hidden(track), id == self.follow
+            colour = HIDDEN if hidden else CONTACT if chosen else WHITE
+            draw_brackets(paint, x, y, 13, ink(colour), 2 if chosen else 1.3)
+            self._write(paint, x + 20, y - 15, f"T-{id:03}", 14, ink(colour), bold=True)
+            if hidden:
+                self._write(paint, x + 20, y + 1, f"HIDDEN {track.unseen:.0f} S", 12, ink(HIDDEN))
+            elif self.show["Speeds"]:
+                speed = 5 * round(3.6 * np.linalg.norm(track.velocity) / 5)
+                self._write(paint, x + 20, y + 1, f"{speed} KM/H", 12, ink(WHITE, 0.7))
+
+    def _draw_flight(self, width: float, height: float) -> None:
+        """How the drone flies that the camera stays with."""
+        if self.chase in self.after.drones:
+            flown = self.after.drones[self.chase][0]
+            velocity, position = (flown[-1] - flown[0]) / (DT * (len(flown) - 1) / len(flown)), flown[-1]
+            racing = self.chase in self.after.racing
+            name, colour = f"{'RACING' if racing else 'CAMERA'} DRONE {self.chase}", DRONE_COLOURS[racing]
+        elif self.follow in self.after.tracks:
+            track = self.after.tracks[self.follow]
+            velocity, position, name, colour = track.velocity, track.position, f"TRACK T-{self.follow:03}", CONTACT
+        else:
+            return
+        paint = imgui.get_background_draw_list()
+        w, h = 470, 58
+        x, y = PANEL + (width - PANEL) / 2 - w / 2, height - MARGIN - h
+        if self.show["Dish cameras"]:
+            x -= self._thumbnails()[0][2] / 2
+        paint.add_rect_filled((x, y), (x + w, y + h), ink(BLACK, 0.85))
+        paint.add_rect((x, y), (x + w, y + h), ink(WHITE, 0.14))
+        paint.add_rect_filled((x, y), (x + 3, y + h), ink(colour))
+        heading = np.degrees(np.arctan2(velocity[0], velocity[1])) % 360
+        self._draw_figures(paint, x + 18, y + 10, (
+            ("FOLLOWING", name, 170), ("SPEED KM/H", f"{3.6 * np.linalg.norm(velocity):.0f}", 95),
+            ("ALTITUDE M", f"{position[2]:.0f}", 95), ("HEADING", f"{heading:03.0f}", 80)))
+
+    def _draw_figures(self, paint, x: float, y: float, figures) -> None:
+        """A row of (heading, value, width)."""
+        for heading, value, width in figures:
+            self._write(paint, x, y, heading, 11, ink(GREY))
+            self._write(paint, x, y + 14, value, 18, bold=True)
+            x += width
+
+    def _draw_bar(self, width: float) -> None:
+        paint, s, scores = imgui.get_foreground_draw_list(), self.after, self.after.scores
+        paint.add_rect_filled((0, 0), (width, BAR), ink(BLACK))
+        paint.add_line((0, BAR), (width, BAR), ink(WHITE, 0.14))
+        paint.add_rect_filled((16, 19), (30, 33), ink(HIDDEN if self.paused else CONTACT))
+        self._write(paint, 40, 15, "AUTOTRACK", 20, bold=True)
+        self._draw_figures(paint, PANEL + 16, 9, (
+            ("TIME", f"{int(s.time) // 60:02}:{s.time % 60:04.1f}", 95),
+            ("TRACKS / DRONES", f"{len(s.tracks)} / {len(s.drones)}", 125),
+            ("HIDDEN NOW", str(s.hidden), 95), ("KEPT / LOST", f"{s.held} / {s.lost}", 100),
+            ("ERROR M", f"{scores['rmse']:.1f}" if np.isfinite(scores["rmse"]) else "-", 80),
+            ("ID SWITCHES", str(scores["id_switches"]), 110), ("CHALLENGE", self.running[1].title.upper(), 0)))
+
+    def _thumbnail_button(self, i: int, rect) -> None:
+        x, y, w, h = rect
+        flags = imgui.WindowFlags_
+        imgui.set_next_window_pos((x, y))
+        imgui.set_next_window_size((w, h))
+        imgui.push_style_var(imgui.StyleVar_.window_padding, (0, 0))
+        imgui.begin(f"dish{i}", None, flags.no_decoration | flags.no_background | flags.no_move | flags.no_nav)
+        if imgui.invisible_button("open", (w, h)):
+            self._look_through(i)
+        active = imgui.is_item_hovered() or i == self.pov
+        imgui.get_window_draw_list().add_rect(
+            (x + 1, y + 1), (x + w - 1, y + h - 1), ink(CONTACT) if active else ink(WHITE, 0.2), thickness=1)
+        imgui.end()
+        imgui.pop_style_var()
+
+    def _draw_dish_beam(self, paint, frame: _DishFrame, camera, rect, large: bool) -> None:
+        """The scan area and its centre follow the dish even while the camera catches up."""
+        centre = camera.world.position + 100 * direction(*frame.aim)
+        points, front = project(camera, rect, np.vstack((frame.rim, centre)))
+        if not front.all():
+            return
+        outline = [tuple(p) for p in points[:-1]]
+        paint.add_concave_poly_filled(outline, ink(WHITE, 0.012))
+        paint.add_polyline(outline, ink(WHITE, 0.45), 1, imgui.ImDrawFlags_.closed)
+        if large:
+            x, y = points[-1]
+            for d in (-1, 1):
+                paint.add_line((x + 5 * d, y), (x + 14 * d, y), ink(WHITE, 0.8), 1.5)
+                paint.add_line((x, y + 5 * d), (x, y + 14 * d), ink(WHITE, 0.8), 1.5)
+
+    def _draw_dish_lines(self, paint, frame: _DishFrame, camera, rect, large: bool) -> None:
+        """A ray from the camera itself projects to a point. Draw its near end at the bottom of the view."""
+        x, y, w, h = rect
+        base = (x + w / 2, y + h)
+        for tip, colour, alpha in frame.lines.values():
+            [point], [front] = project(camera, rect, tip)
+            if not front or not (x <= point[0] <= x + w and y <= point[1] <= y + h):
+                continue
+            # Widen the glow towards the viewer, keeping the track itself visible.
+            for width, opacity in ((17, 0.04), (10, 0.06), (5, 0.12)):
+                spread = width if large else width / 4
+                paint.add_triangle_filled((base[0] - spread, base[1]), tuple(point),
+                                          (base[0] + spread, base[1]), ink(colour, opacity * alpha))
+            paint.add_line(base, tuple(point), ink(colour, alpha), 2 if large else 1)
+            if large:
+                paint.add_circle(tuple(point), 5, ink(BLACK, alpha), thickness=4)
+                paint.add_circle(tuple(point), 5, ink(colour, alpha), thickness=2)
+
+    def _draw_contacts(self, paint, rect, contacts) -> None:
+        """Keep labels clear of the contacts, including when several drones fly together."""
+        _, _, width, height = rect
+        right = self._thumbnails()[0][0] if self.show["Dish cameras"] else width
+        w, h = 125, 39
+        occupied = [(x - r, y - r, x + r, y + r) for _, x, y, r, _, _ in contacts]
+        occupied.append((PANEL, BAR, PANEL + 310, BAR + (122 if self.show["Predictions"] else 80)))
+
+        def slots(x, y, r):
+            yield np.clip(x - w / 2, PANEL + 5, right - w - 5), y - r - h - 7
+            for offset in range(0, int(height), h + 5):
+                for side in (x + r + 10, x - r - w - 10):
+                    yield side, y - h / 2 - offset
+                    if offset:
+                        yield side, y - h / 2 + offset
+
+        for id, x, y, r, distance, colour in contacts:
+            if not (PANEL < x < right and BAR < y < height):
+                continue
+            for tx, ty in slots(x, y, r):
+                if tx < PANEL or tx + w > right or ty < BAR or ty + h > height:
+                    continue
+                if all(tx + w + 3 < x0 or tx > x1 + 3 or ty + h + 3 < y0 or ty > y1 + 3
+                       for x0, y0, x1, y1 in occupied):
+                    break
+            else:
+                continue
+            occupied.append((tx, ty, tx + w, ty + h))
+            if x < tx or x > tx + w:
+                paint.add_line((x, y), (tx if tx > x else tx + w, ty + h / 2), ink(colour, 0.5), 1)
+            paint.add_rect_filled((tx, ty), (tx + w, ty + h), ink(BLACK, 0.9))
+            paint.add_rect_filled((tx, ty), (tx + 2, ty + h), ink(colour))
+            self._write(paint, tx + 8, ty + 4, f"T-{id:03}", 14, ink(colour), bold=True)
+            self._write(paint, tx + 55, ty + 6, "BLOCKED" if colour == HIDDEN else "IN CONTACT", 11, ink(colour))
+            self._write(paint, tx + 8, ty + 21, f"{distance:.0f} M", 12)
+            if self.show["Speeds"]:
+                speed = 3.6 * np.linalg.norm(self.after.tracks[id].velocity)
+                self._write(paint, tx + 55, ty + 21, f"{speed:.0f} KM/H", 12)
+
+    def _draw_dish_display(self, i: int, rect, large: bool) -> None:
+        """The overlay on a dish camera: its beam, and what it knows about every track."""
+        x, y, w, h = rect
+        camera, dish = self.pov_camera if large else self.dish_cameras[i], self.dishes[i]
+        frame = self.dish_frames[i] if large else self.picture_frames[i]
+        paint = imgui.get_background_draw_list()
+        if not large:
+            paint.add_image(self.picture_refs[i], (x, y), (x + w, y + h))
+        paint.push_clip_rect((x, y), (x + w, y + h))
+
+        if self.show["Beams"]:
+            self._draw_dish_beam(paint, frame, camera, rect, large)
+        if large and self.show["Predictions"]:
+            self._draw_predictions(camera, rect)
+        if self.show["Sight lines"]:
+            self._draw_dish_lines(paint, frame, camera, rect, large)
+
+        seen, labels = [], []
+        pixels = h / (2 * np.tan(np.radians(camera.fov) / 2))  # size of 1 radian, roughly
+        for id, (track, position) in frame.tracks.items():
+            [(px, py)], [front] = project(camera, rect, position)
+            contact = i in track.seen_by
+            if contact:
+                seen.append(str(id))
+                colour = frame.contact_colour(id)
+            elif i in track.blocked_for:
+                colour, note = HIDDEN, "BEHIND BUILDING"
+            else:
+                colour, note = GREY, "NOT IN CONTACT"
+            if not front:
+                continue
+            distance = np.linalg.norm(position - dish.position)
+            scale = pixels / distance
+            r = max(14 * scale, 6)
+            if i in track.blocked_for:
+                paint.add_circle((px, py), max(3 * track.sigma * scale, r), ink(colour, 0.9), thickness=1)
+            else:
+                draw_brackets(paint, px, py, r, ink(colour), 1.5 if large else 1)
+            if not large:
+                self._write(paint, px + r + 5, py - r - 4, str(id), 11, ink(colour), bold=True)
+            elif contact:
+                labels.append((id, px, py, r, distance, colour))
+            else:
+                self._write(paint, px + r + 5, py - r - 4, f"T-{id:03}", 14, ink(colour), bold=True)
+                self._write(paint, px + r + 5, py - r + 12, note, 11, ink(colour))
+
+        azimuth, elevation = frame.aim
+        aim = f"AZ {np.degrees(azimuth) % 360:03.0f}  EL {np.degrees(elevation):02.0f}"
+        if large:
+            self._draw_contacts(paint, rect, labels)
+            left = PANEL + MARGIN
+            self._write(paint, left, BAR + 12, f"DISH {i + 1}", 26, bold=True)
+            self._write(paint, left, BAR + 42, aim, 14, ink(GREY))
+            contacts = f"{len(seen)} CONTACT" + ("" if len(seen) == 1 else "S")
+            self._write(paint, left, BAR + 60, contacts, 14, ink(CONTACT if seen else GREY))
+        else:
+            paint.add_rect_filled((x, y), (x + w, y + 20), ink(BLACK, 0.8))
+            end = self._write(paint, x + 8, y + 4, f"DISH {i + 1}", 12, bold=True)
+            self._write(paint, end + 10, y + 4, "  ".join(seen), 12, ink(CONTACT))
+            self._write(paint, x + w - 84, y + 4, aim, 12, ink(GREY))
+        paint.pop_clip_rect()
+
+    def _draw_panel(self, height: float) -> None:
+        imgui.set_next_window_pos((0, BAR))
+        imgui.set_next_window_size((PANEL, height - BAR))
+        flags = imgui.WindowFlags_
+        imgui.begin("panel", None, flags.no_decoration | flags.no_move | flags.no_nav | flags.no_bring_to_front_on_focus)
+        width = (PANEL - 32 - 8) / 2
+        if imgui.button("RESUME" if self.paused else "PAUSE", (width, 28)):
+            self._toggle_pause()
+        imgui.same_line()
+        if imgui.button("RESTART", (width, 28)):
+            self._restart()
+        if imgui.button("OVERVIEW", (width, 28)):
+            self._look(None)
+        imgui.same_line()
+        if imgui.button("CHASE A DRONE" if self.chase is None else "CHASE THE NEXT", (width, 28)):
+            self._chase_next()
+        imgui.spacing()
+        if imgui.begin_tab_bar("tabs"):
+            for name, draw in (("DRONES", self._draw_drones), ("SETTINGS", self._draw_settings), ("DISPLAY", self._draw_display)):
+                if imgui.begin_tab_item(name)[0]:
+                    imgui.spacing()
+                    draw()
+                    imgui.end_tab_item()
+            imgui.end_tab_bar()
+        imgui.end()
+
+    def _draw_drones(self) -> None:
+        s = self.after
+        for racing, name in ((False, "Camera drones"), (True, "Racing drones")):
+            imgui.text_colored(tint(DRONE_COLOURS[racing]), f"{sum((id in s.racing) == racing for id in s.drones)}")
+            imgui.same_line(40)
+            imgui.text(name)
+            imgui.same_line(PANEL - 16 - 56)
+            if imgui.small_button(f"  ADD  ##{name}"):
+                self._add_drone(racing)
+        imgui.separator()
+        imgui.text_disabled("What the tracker knows. Click to follow.")
+        if imgui.begin_table("tracks", 4, imgui.TableFlags_.scroll_y | imgui.TableFlags_.row_bg):
+            for heading, share in (("TRACK", 0.9), ("SEEN BY", 1.2), ("KM/H", 0.8), ("+- M", 0.7)):
+                imgui.table_setup_column(heading, imgui.TableColumnFlags_.width_stretch, share)
+            imgui.table_setup_scroll_freeze(0, 1)
+            imgui.table_headers_row()
+            for id, t in s.tracks.items():
+                hidden = self._hidden(t)
+                contact = self.pov is not None and self.pov in t.seen_by
+                if hidden or contact:
+                    colour = self.dish_frames[self.pov].contact_colour(id) if contact else HIDDEN
+                    imgui.push_style_color(imgui.Col_.text, tint(colour))
+                imgui.table_next_row()
+                imgui.table_next_column()
+                clicked, _ = imgui.selectable(f"T-{id:03}", id == self.follow, imgui.SelectableFlags_.span_all_columns)
+                if clicked:
+                    self._look(id)
+                watching = " ".join(str(i + 1) for i in sorted(t.seen_by))
+                for text in (
+                    f"hidden {t.unseen:.0f} s" if hidden else watching or "-",
+                    f"{3.6 * np.linalg.norm(t.velocity):.0f}", f"{3 * t.sigma:.0f}",
+                ):
+                    imgui.table_next_column()
+                    imgui.text(text)
+                if hidden or contact:
+                    imgui.pop_style_color()
+            imgui.end_table()
+
+    def _draw_settings(self) -> None:
+        """Changes `setup`. It is used when the simulation starts again."""
+        s = self.setup
+        imgui.push_item_width(160)
+        titles = {c.title: c for c in CHALLENGES.values()}
+        changed, i = imgui.combo("Challenge", list(titles).index(s.title), list(titles))
+        if changed:
+            s = list(titles.values())[i]
+        shares = list(TYPES.values())
+        changed, i = imgui.combo("Drones", shares.index(s.racing), list(TYPES))
+        if changed:
+            s = replace(s, racing=shares[i])
+        for name, label, lowest, highest, form in (
+            ("drones", "At the start", 1, 20, "%d"), ("arrivals", "Arrive later", 0, 10, "%d"),
+            ("buildings", "Buildings", 0, 16, "%d"), ("dishes", "Dishes", 1, 4, "%d"), ("wind", "Wind", 0.0, 12.0, "%.0f m/s"),
+        ):
+            slider = imgui.slider_int if isinstance(lowest, int) else imgui.slider_float
+            changed, value = slider(label, getattr(s, name), lowest, highest, form, imgui.SliderFlags_.always_clamp)
+            if changed:
+                s = replace(s, **{name: value})
+        changed, seed = imgui.input_int("City number", self.seed)
+        if changed:
+            self.seed = max(seed, 0)
+        imgui.pop_item_width()
+        self.setup: Challenge = s
+        if (self.seed, s) != self.running:
+            for name, colour in ((imgui.Col_.button, CONTACT), (imgui.Col_.button_hovered, WHITE), (imgui.Col_.text, BLACK)):
+                imgui.push_style_color(name, tint(colour))
+            if imgui.button("START WITH THESE SETTINGS", (-1, 32)):
+                self._restart()
+            imgui.pop_style_color(3)
+        else:
+            imgui.text_disabled("These settings are running.")
+
+    def _draw_display(self) -> None:
+        for i, name in enumerate(self.show):
+            if i % 2:
+                imgui.same_line(150)
+            _, self.show[name] = imgui.checkbox("Predictions  [P]" if name == "Predictions" else name, self.show[name])
+        if self.show["Predictions"]:
+            imgui.text_colored(tint(FORECAST), f"Dot  +1 s     Diamond  +{FORECAST_SECONDS} s")
+            imgui.text_disabled("Follow a track to isolate its forecast.")
+        imgui.set_next_item_width(160)
+        _, self.speed = imgui.slider_float("Time", self.speed, 0.25, 5.0, "%.2fx")
+
+    def frame(self) -> None:
+        now = time.perf_counter()
+        elapsed, self.last_frame = min(now - self.last_frame, 0.1), now
+        self._advance(elapsed)
+        self._update_scene()
+        self._update_cameras(elapsed)
+        self._render()
+        self.gui.render()
+
+    def close(self) -> None:
+        self.session.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="3D tracking simulation in a desktop window.")
+    parser.add_argument("challenge", nargs="?", default="city", choices=CHALLENGES, help="what makes the tracking hard")
+    parser.add_argument("--seed", type=int, default=0, help="city and drones to use (default 0)")
+    args = parser.parse_args()
+    from rendercanvas.glfw import RenderCanvas, loop  # needs a display, so not at import time
+
+    canvas = RenderCanvas(size=(1440, 880), title="Autotrack", update_mode="continuous", max_fps=60)
+    viewer = Viewer(canvas, args.seed, args.challenge)
+    try:
+        loop.run()
+    finally:
+        viewer.close()
+
+
+if __name__ == "__main__":
+    main()
