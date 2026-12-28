@@ -1,0 +1,53 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.suite }} · Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: Simulation
+            python: "3.11"
+          - suite: Viewer
+            python: "3.12"
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked
+      - name: Test tracking, forecasts and scoring
+        if: matrix.suite == 'Simulation'
+        run: uv run --locked pytest -q --ignore=tests/test_viewer.py
+      - name: Install software Vulkan
+        if: matrix.suite == 'Viewer'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1
+      - name: Require a working renderer and test the offscreen viewer
+        if: matrix.suite == 'Viewer'
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP"
+          uv run --locked python -c "import wgpu; print(wgpu.gpu.request_adapter_sync().info)"
+          uv run --locked pytest -q tests/test_viewer.py
