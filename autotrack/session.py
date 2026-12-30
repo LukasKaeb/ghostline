@@ -12,6 +12,7 @@ from .city import CHALLENGES, DT, Challenge, build_city, make_drone
 from .director import Director
 from .flight import FlightForces
 from .forecast import FORECAST_SECONDS, FORECAST_STEPS, FlightForecast, Paths
+from .guard import GuardView
 from .metrics import Metrics
 from .tracker import Track
 
@@ -49,6 +50,7 @@ class Snapshot:
     held: int  # times a track survived its drone being hidden from every dish
     lost: int  # times it did not
     forces: dict[int, FlightForces]  # simulator data for the chase camera only
+    guard: GuardView | None = None  # only in guard mode
 
 
 class Cover:
