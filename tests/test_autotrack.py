@@ -8,12 +8,13 @@ from autotrack import (
     AngularSensor, Director, Kinematic, Obstacles, PositionSensor, Switching, Tracker, TrackingSystem, Wandering,
     flight)
 from autotrack.association import explain
-from autotrack.city import CHALLENGES, DT, FLIGHT_BOX
+from autotrack.city import CHALLENGES, DT, FLIGHT_BOX, build_city
 from autotrack.demo import Sweep, run
 from autotrack.filter import Belief, correct, project
 from autotrack.flight import Drone, FlightSimulation
 from autotrack.forecast import _AXES, _ORDER, Paths, surroundings
 from autotrack.metrics import Metrics
+from autotrack.returns import FAST, Returns
 from autotrack.sensors import wrap
 from autotrack.session import Session
 from autotrack.sim import Flaws, Simulation, Target
@@ -377,6 +378,59 @@ def test_id_stays_with_a_hidden_target_when_another_one_comes_out_nearby():
     assert len(ids) == 2 and 2 not in ids
 
 
+def test_expected_returns_turn_with_the_city():
+    corners = np.array([[[300, 420], [380, 500]], [[600, 300], [690, 380]]], float)
+    turn = np.array([[0.0, -1], [1, 0]])
+    x, end = np.array([350.0, 380, 90, 18, 3, 0]), np.array([420.0, 460, 95, 2, 16, 0])
+    P, here, there = np.diag([9.0, 9, 4, 16, 16, 1]), [], []
+    for places, axes, found in ((corners, np.eye(2), here), (corners @ turn.T, turn, there)):
+        lo, hi = places.min(axis=1), places.max(axis=1)
+        box = np.sort(np.array([[80.0, 80], [920, 920]]) @ axes.T, axis=0)
+        returns = Returns(Obstacles(np.c_[lo, [0, 0]], np.c_[hi, [200, 200]]), np.c_[box, [40, 240]])
+        whole = np.zeros((6, 6))
+        whole[:2, :2] = whole[3:5, 3:5] = axes
+        whole[2, 2] = whole[5, 5] = 1
+        found.extend(returns.log_density(whole @ x, P, 25, gap, whole @ end, P) for gap in (2.0, 6.0, 15.0))
+    assert there == pytest.approx(here, abs=1e-3)
+
+
+def test_expected_returns_fit_new_flights_better_than_the_motion_model():
+    """After 3 to 8 seconds out of sight, among racing drones in a city that the network never saw."""
+    sim, system = build_city(11, challenge="fast")
+    motion, returns, flights = system.tracker.motion, system.tracker.returns, []
+    for _ in range(240):
+        sim.advance(DT)
+        flights.append({d.id: np.r_[d.position, d.velocity] for d in sim.active})
+    P, gain = np.diag([9.0, 9, 4, 9, 9, 1]), []
+    for start, steps in product(range(60, 200, 10), (12, 20, 32)):
+        for drone in flights[start].keys() & flights[start + steps].keys():
+            x, end = flights[start][drone], flights[start + steps][drone]
+            top, gap = max(np.linalg.norm(f[drone][3:]) for f in flights[:start + 1] if drone in f), steps * DT
+            fast = motion.at_speed(top)
+            belief = fast.advance(Belief(np.array([0.5, 0.5]), np.array([x, x]), np.array([P, P])), gap)
+            usual = [np.log(w) + Tracker._fit(end - m, c + P) for w, m, c in zip(*belief)]
+            gain.append(returns.log_density(x, P, top, gap, end, P) - np.logaddexp.reduce(usual))
+    assert np.mean(gain) > 0.5
+
+
+def test_only_fast_drones_use_the_expected_returns(monkeypatch):
+    speeds, usual = [], Returns.log_density
+
+    def log_density(self, start, spread, top_speed, *rest):
+        speeds.append(top_speed)
+        return usual(self, start, spread, top_speed, *rest)
+
+    monkeypatch.setattr(Returns, "log_density", log_density)
+    for challenge in ("city", "fast"):
+        sim, system = build_city(11, challenge=challenge)
+        before = len(speeds)
+        for _ in range(200):
+            sim.advance(DT)
+            system.step(sim.time, sim.scan)
+        assert (len(speeds) > before) == (challenge == "fast")
+    assert min(speeds) >= FAST
+
+
 def test_one_false_alarm_does_not_move_a_hidden_track():
     wall = Obstacles([[250, -60, 0]], [[270, 60, 200]])
     sensor = AngularSensor((0, 0, 50), 2000, 1.5, 0.005, range_sigma=2, false_alarms=0.3, obstacles=wall)
@@ -471,7 +525,7 @@ def test_two_second_forecast_improves_on_a_city_outside_training():
     session = Session(41, challenge="fast")
     for _ in range(round(70 / DT)):
         snapshot = session.step()
-    assert snapshot.scores["forecast_count"] == 1745
+    assert snapshot.scores["forecast_count"] == 1746
     assert snapshot.scores["forecast_mae"] < 22  # 23.63 m with the previous correction
 
 

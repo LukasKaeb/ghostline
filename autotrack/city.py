@@ -12,6 +12,7 @@ from .director import Director
 from .filter import Kinematic, Switching, Wandering
 from .flight import CLEARANCE, Drone, FlightSimulation
 from .obstacles import Obstacles
+from .returns import Returns
 from .sensors import AngularSensor
 from .sim import Flaws
 from .system import TrackingSystem
@@ -135,8 +136,8 @@ def build_city(
     # Drones climb slowly. Gusts hardly move them off a straight course, but a turn soon changes all of the velocity.
     speed = (10.0, 10.0, 3.0)
     motion = Switching(Kinematic(3, 0.5, (speed,)), Wandering(3, (7.0, 7.0, 2.0), (speed,), memory=4.0))
-    # Beyond 40 m the tracker no longer knows which street the drone is in.
-    tracker = Tracker(motion, lost_sigma=40)
     flight_box = [FLIGHT_BOX[0], [*FLIGHT_BOX[1, :2], c.ceiling]]
+    # Beyond 40 m the tracker no longer knows which street the drone is in.
+    tracker = Tracker(motion, lost_sigma=40, returns=Returns(buildings, flight_box))
     wind = c.wind * np.array([1, 0.375, 0])
     return FlightSimulation(drones, buildings, flight_box, seed, wind, flaws=c.flaws), TrackingSystem(tracker, dishes, director)

@@ -39,8 +39,8 @@ Across 24 simulated cities, the tracker matched **90.0%** of drone observations 
 | --- | ---: | ---: | ---: | ---: |
 | Standard city | 90.0% | 0.933 | 4.85 m | 5.79 m |
 | Low flight in a maze | 65.6% | 0.739 | 6.24 m | 6.87 m |
-| Racing | 84.8% | 0.798 | 6.89 m | 19.77 m |
-| Combined sensor faults | 82.9% | 0.793 | 7.93 m | 15.69 m |
+| Racing | 85.0% | 0.823 | 6.89 m | 19.73 m |
+| Combined sensor faults | 82.9% | 0.791 | 7.93 m | 15.68 m |
 
 Each row averages 24 runs of 70 seconds on seeds outside the training set. IDF1 measures whether the same ID stays with each drone. The maze exposes the cost of long gaps in coverage. Racing makes sudden turns especially expensive to forecast.
 
@@ -55,6 +55,10 @@ A small recurrent network corrects the motion model's forecast. It now knows whe
 The forecast also keeps **three possible paths** open, each with a probability. Regions meant to hold 90% of the drones held 87% to 93%, depending on the scenario. The old ellipse held 81% to 96%.
 
 Racing gains the least. Its forecasts suffer most from uncertainty about the drone's current position and speed.
+
+## Is that the same drone?
+
+A racing drone can vanish behind a building and come out somewhere else seconds later. A second small network learned from simulated flights where fast drones turn up again, given their last speed and the buildings around them. The tracker uses it to decide whether a new track continues a lost one. Racing drones now keep their ID after **161 of 218** such gaps, up from 143. Slower drones still rely on the motion model, because the network did not help them.
 
 ## How it works
 

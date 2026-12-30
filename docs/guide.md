@@ -79,7 +79,7 @@ Press `P` or enable **Display → Predictions**. The blue dot marks one second a
 
 The forecast starts from the tracker's position and velocity. A recurrent network adds a learned offset at every speed. It also describes three possible paths, each with a probability and its own uncertainty. A fresh track starts with empty history even if it recovers an old ID.
 
-The [predictor](../autotrack/forecast.py) uses sensor-derived estimates, their uncertainty and contact history, the motion model's own prediction, and the distances to nearby buildings and to the edge of the flight area. The tracker has the same map. Flight plans, true positions and future observations stay out of inference. Only the overlay changes. Steering and tracking continue to use the filter.
+The [predictor](../autotrack/forecast.py) uses sensor-derived estimates, their uncertainty and contact history, the motion model's own prediction, and the distances to nearby buildings and to the edge of the flight area. The tracker has the same map. Flight plans, true positions and future observations stay out of inference. Only the overlay changes. Steering and tracking do not use this forecast.
 
 The [bundled weights](../autotrack/forecast.npz) run on the CPU. To refit them, simulate flights first and then train with PyTorch, on a graphics card if there is one. The last command **overwrites the weights** unless you add `--out`.
 
@@ -90,6 +90,16 @@ uv run --with torch python scripts/train_forecast.py flights checks
 ```
 
 The simulated flights take a few hours of processor time. An interrupted call continues where it stopped.
+
+### How a lost ID returns
+
+A drone that was hidden for long starts a new track when it reappears. Once that track is confirmed, the tracker compares two explanations: a lost drone came here unseen, or a new one turned up. For drones that have flown at least 22 m/s, a [second network](../autotrack/returns.py) says how likely the first one is. It sees the last estimate, the length of the gap, the top speed and a map of the buildings within 200 m. The tracker also checks that the dishes would not have seen the drone on the way.
+
+This command simulates the flights and refits the weights. It also **overwrites them** unless you add `--out`.
+
+```sh
+uv run --with torch python scripts/train_returns.py returns
+```
 
 ## Challenges
 
@@ -150,6 +160,7 @@ See [the 2D setup](../autotrack/demo.py) for a complete example using `TrackingS
 | [Sensors](../autotrack/sensors.py), [obstacles](../autotrack/obstacles.py), [calibration](../autotrack/calibration.py) | Measurement models, visibility and bias estimation |
 | [Filter](../autotrack/filter.py), [association](../autotrack/association.py), [tracker](../autotrack/tracker.py) | Cubature Kalman filter, competing assignments and track lifecycle |
 | [System](../autotrack/system.py), [director](../autotrack/director.py) | Scan loop and sensor steering |
+| [Returns](../autotrack/returns.py) | Where fast drones turn up again after a gap |
 | [Forecast](../autotrack/forecast.py), [session](../autotrack/session.py) | Per-track inference, delayed evaluation and snapshots |
 | [Viewer](../autotrack/viewer.py), [models](../autotrack/models.py) | Cameras, controls and 3D geometry |
 | [Metrics](../autotrack/metrics.py), [benchmark](../autotrack/benchmark.py) | Matching, scoring and reproducible scenario runs |

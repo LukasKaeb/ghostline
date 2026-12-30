@@ -11,6 +11,7 @@ from scipy.stats import chi2
 from .association import explain, unresolved_groups
 from .calibration import Calibration
 from .filter import Belief, Kinematic, Switching, correct, mix, project, reweigh, samples
+from .returns import FAST, LONGEST, Returns
 from .sensors import Sensor
 
 _quantile = cache(chi2.ppf)  # slow, and always asked for the same few values
@@ -76,11 +77,13 @@ class Tracker:
     After a long time out of view a target could be in many places, and false alarms among them. One
     detection is then not enough: it starts a new track. Once that is confirmed, it gets the id of the
     lost target, if it is much more likely that this one came here unseen than that a new one turned up.
+    returns: knows from experience where fast hidden targets turn up again. Otherwise the motion model decides.
     """
 
     def __init__(
         self, motion: Kinematic | Switching, lost_sigma: float, confirm_score: float = 9.0, confirm_hits: int = 3,
         delete_score: float = -3.0, max_score: float = 12.0, gate_probability: float = 0.999, coast_time: float = 1.0,
+        returns: Returns | None = None,
     ):
         self.motion = motion
         self.lost_sigma = lost_sigma
@@ -90,6 +93,7 @@ class Tracker:
         self.max_score = max_score
         self.gate_probability = gate_probability
         self.coast_time = coast_time
+        self.returns = returns
         self.calibration = Calibration(float(np.max(motion.prior_sigmas[0])))
         self.tracks: list[Track] = []
         self.time: float | None = None
@@ -208,6 +212,10 @@ class Tracker:
                 start = old.observed.moments()
                 ways = np.log(old.trust * motion.advance(old.observed, gap).weights)
                 same = ways + [self._fit(x - mean, cov + P) for mean, cov in (m.predict(*start, gap) for m in models)]
+                if self.returns and old.top_speed >= FAST and gap <= LONGEST:
+                    # The network knows better how likely this return is. The models only say which way it flew.
+                    learned = self.returns.log_density(*start, old.top_speed, gap, x, P)
+                    same += np.log(old.trust) + learned - np.logaddexp.reduce(same)
                 gone = np.log1p(-old.trust)  # it was no real target, and nothing was there to be seen
                 if np.logaddexp.reduce(same) - gone - born <= SURE:
                     continue  # it is too far away, whatever the scans say
