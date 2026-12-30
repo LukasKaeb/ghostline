@@ -61,6 +61,7 @@ class _DishFrame:
     tracks: dict[int, tuple[TrackView, np.ndarray]]
     lines: dict[int, tuple[np.ndarray, str, float]]  # endpoint, colour, opacity
     asked: int | None = None  # guard mode: the track that this dish asks instead of scanning
+    asked_at: np.ndarray | None = None
 
     def contact_colour(self, id: int) -> str:
         line = self.lines.get(id)
@@ -176,6 +177,7 @@ class Viewer:
         self.orbit_damping = self.controller.damping
         self.gui = ImguiRenderer(self.renderer.device, canvas)
         self.picture_refs: list = []
+        self.old_pictures: list = []  # of the simulation before a restart
         self._begin(self.session.step().result())
         self.gui.set_gui(self._draw_gui)
         self._style_gui()
@@ -201,8 +203,7 @@ class Viewer:
         for camera in (*self.dish_cameras, self.pov_camera):
             camera.world.reference_up = (0, 0, 1)
         # The small dish pictures. Drawing the scene is the expensive part, so each frame renews only one.
-        for picture in self.picture_refs:
-            self.gui.backend.unregister_texture(picture)
+        self.old_pictures += self.picture_refs  # a restart comes from the panel, while this frame still draws them
         self.pictures = [gfx.Texture(dim=2, size=(*DISH_PIXELS, 1), format="rgba8unorm") for _ in self.dishes]
         # Textures are written in linear colour, but the panel expects display colour.
         self.dish_renderers = [gfx.WgpuRenderer(picture, gamma_correction=1 / 2.2) for picture in self.pictures]
@@ -240,8 +241,11 @@ class Viewer:
         self.recent.append(self.before.detections)
         if self.follow is not None and self.follow not in self.after.tracks:
             self.follow = None
+            if self.after.guard is not None:  # removed at close range, so nothing would be left to see here
+                self.goal_distance = float(np.linalg.norm(OVERVIEW))
         if self.after.guard is not None:
-            self.answers.update({id: (self.after.time, dish) for dish, id in self.after.guard.asking.items()})
+            self.answers.update({id: (self.after.time, dish, self._identity(id).reply)
+                                 for dish, id in self.after.guard.asking.items()})
 
     def _hidden(self, track: TrackView) -> bool:
         """No dish sees it, and buildings are the reason."""
@@ -271,7 +275,7 @@ class Viewer:
 
     def _asker(self, id: int) -> int | None:
         """The dish that asked this track a moment ago, so that the answer can be read."""
-        time, dish = self.answers.get(id, (-np.inf, None))
+        time, dish, _ = self.answers.get(id, (-np.inf, None, None))
         return dish if self.now - time < EFFECT else None
 
     def _events(self) -> list[tuple]:
@@ -340,7 +344,7 @@ class Viewer:
         self.ask = gfx.Line(nothing, gfx.LineSegmentMaterial(3, color_mode="vertex", **see_through(1)))
         scene.add(self.dots, self.glow, self.sight, self.streaks, self.ask)
         self.zone: Zone | None = None
-        self.answers: dict[int, tuple[float, int]] = {}  # by track: when a dish last asked it, and which
+        self.answers: dict[int, tuple[float, int, str | None]] = {}  # by track: when a dish last asked it, which, and the reply
         self.glass = np.zeros(len(self.blocks), bool)
 
     def _sync(self, pool: dict, wanted, make) -> None:
@@ -478,10 +482,13 @@ class Viewer:
 
         # A dish that asks a track: dashes that run from the dish to it, in the colour of its verdict.
         points, colours = [np.full((2, 3), np.nan)], [np.zeros((2, 4))]
+        # The answer can get the track removed in the same step. Then the dashes run to where it was.
+        places = {r.track: r.position for r in guard.removals if r.time == self.after.time} if guard else {}
+        places.update({id: position for id, (_, position) in tracks.items()})
         for i, id in guard.asking.items() if guard else ():
-            if id in tracks and i < len(self.dishes):
-                self.dish_frames[i].asked = id
-                start, way = self.dishes[i].position, tracks[id][1] - self.dishes[i].position
+            if id in places and i < len(self.dishes):
+                self.dish_frames[i].asked, self.dish_frames[i].asked_at = id, places[id]
+                start, way = self.dishes[i].position, places[id] - self.dishes[i].position
                 length = np.linalg.norm(way)
                 at = np.arange((150 * self.now) % ASK_DASH - ASK_DASH, length, ASK_DASH)
                 ends = np.stack([at, at + ASK_DASH / 2], axis=1).clip(0, length).reshape(-1, 1) / length
@@ -585,6 +592,8 @@ class Viewer:
         return [(width - MARGIN - w, BAR + MARGIN + i * (h + gap), w, h) for i in range(n)]
 
     def _render(self) -> None:
+        while self.old_pictures:
+            self.gui.backend.unregister_texture(self.old_pictures.pop())
         self._set_dish_mode(True)
         if self.show["Dish cameras"]:
             for i in range(len(self.dishes)) if not self.picture_refs else [self.next_picture]:
@@ -837,7 +846,11 @@ class Viewer:
                 while any(abs(x - tx) < 300 and abs(y - ty) < 26 for tx, ty in labels):
                     y += 26
                 labels.append((x, y))
-                event = (x + 24, y - 9, name, colour, wrong, text.split(",")[0])
+                text, id = text.split(",")[0], int(name[2:]) if name.startswith("T-") else None
+                if self._asker(id) is not None:  # what the verdict followed from
+                    _, dish, reply = self.answers[id]
+                    text += f" - dish {dish + 1}: {reply or 'asks'}"
+                event = (x + 24, y - 9, name, colour, wrong, text)
                 end = self._draw_event(paint, *event, alpha=0)  # only to find out how wide it is
                 paint.add_rect_filled((x + 16, y - 13), (end + 8, y + 13), ink(BLACK, 0.85 * fade))
                 self._draw_event(paint, *event, fade)
@@ -979,7 +992,7 @@ class Viewer:
             velocity, position = (flown[-1] - flown[0]) / (DT * (len(flown) - 1) / len(flown)), flown[-1]
             racing = self.chase in self.after.racing
             name = f"{'RACING' if racing else 'CAMERA'} DRONE {self.chase}"
-            colour = DRONE_COLOURS[self.drones[self.chase].red]
+            colour = DRONE_COLOURS[self.drones[self.chase].red and (guard is None or self.show["True drones"])]
         elif self.follow in self.after.tracks:
             track, identity = self.after.tracks[self.follow], self._identity(self.follow)
             velocity, position, name = track.velocity, track.position, f"TRACK T-{self.follow:03}"
@@ -1102,8 +1115,8 @@ class Viewer:
                 paint.add_circle(tuple(point), 5, ink(BLACK, alpha), thickness=4)
                 paint.add_circle(tuple(point), 5, ink(colour, alpha), thickness=2)
         identity = self._identity(frame.asked)
-        if identity and frame.asked in frame.tracks:  # guard mode: the question that this dish sends, as dashes
-            [point], [front] = project(camera, rect, frame.tracks[frame.asked][1])
+        if identity and frame.asked_at is not None:  # guard mode: the question that this dish sends, as dashes
+            [point], [front] = project(camera, rect, frame.asked_at)
             if front:
                 colour = ink(VERDICTS[identity.verdict])
                 draw_dashes(paint, base, point, colour, 3 if large else 1.5, 60 * self.now, 22 if large else 9)
@@ -1171,6 +1184,8 @@ class Viewer:
         seen, labels = [], []  # for guard mode, `seen` also has the colour of each
         pixels = h / (2 * np.tan(np.radians(camera.fov) / 2))  # size of 1 radian, roughly
         for id, (track, position) in frame.tracks.items():
+            if guard is not None and id not in self.after.tracks:
+                continue  # removed since this picture was taken
             [(px, py)], [front] = project(camera, rect, position)
             contact = i in track.seen_by
             identity = self._identity(id)
@@ -1349,20 +1364,23 @@ class Viewer:
         titles = {c.title: c for c in CHALLENGES.values()}
         changed, i = imgui.combo("Challenge", list(titles).index(s.title), list(titles))
         if changed:
-            s = replace(list(titles.values())[i], placed=s.placed)
+            new = list(titles.values())[i]
+            s = new if s.intruders or new.intruders else replace(new, placed=s.placed)
         shares = list(TYPES.values())
         changed, i = imgui.combo("Drones", shares.index(s.racing), list(TYPES))
         if changed:
             s = replace(s, racing=shares[i])
         for name, label, lowest, highest, form in (
             ("drones", "At the start", 1, 20, "%d"), ("arrivals", "Arrive later", 0, 10, "%d"),
-            ("buildings", "Buildings", 0, 16, "%d"), ("dishes", "Dishes", 1, 4, "%d"), ("wind", "Wind", 0.0, 12.0, "%.0f m/s"),
+            ("buildings", "Buildings", min(s.intruders, 1), 16, "%d"), ("dishes", "Dishes", 1, 4, "%d"), ("wind", "Wind", 0.0, 12.0, "%.0f m/s"),
         ):
             slider = imgui.slider_int if isinstance(lowest, int) else imgui.slider_float
             changed, value = slider(label, getattr(s, name), lowest, highest, form, imgui.SliderFlags_.always_clamp)
             if changed:
                 s = replace(s, **{name: value})
+        imgui.begin_disabled(s.intruders > 0)  # guard mode always places them
         changed, placed = imgui.checkbox("Best dish positions", s.placed)
+        imgui.end_disabled()
         if changed:
             s = replace(s, placed=placed)
         changed, seed = imgui.input_int("City number", self.seed)

@@ -9,6 +9,7 @@ pytest.importorskip("pygfx")
 import wgpu
 from rendercanvas.offscreen import RenderCanvas
 
+from autotrack.city import CHALLENGES
 from autotrack.guard import GuardView, Identity, Removal
 from autotrack.models import CONTACT, FRIEND, VERDICTS, WHITE, TrackMarker, WindStreaks
 from autotrack.obstacles import Obstacles
@@ -568,3 +569,23 @@ def test_removals_and_breaches_are_events_and_mistakes_stand_out(viewer):
     for _ in viewer.dishes:
         viewer.canvas.draw()
     np.testing.assert_array_equal(viewer.canvas.draw(), plain)
+
+
+def test_the_real_guard_engine_runs_in_the_viewer(viewer):
+    """Including the question whose answer gets a track removed in the same step."""
+    viewer.seed, viewer.setup = 5, CHALLENGES["guard"]
+    viewer._restart()
+    decisive = 0
+    for _ in range(110):
+        play(viewer, 1)
+        guard = viewer.after.guard
+        removed = {r.track: r for r in guard.removals if r.time == viewer.after.time}
+        for dish, id in guard.asking.items():
+            assert viewer.dish_frames[dish].asked == id
+            if id in removed:
+                decisive += 1
+                np.testing.assert_array_equal(viewer.dish_frames[dish].asked_at, removed[id].position)
+                assert viewer.answers[id][1:] == (dish, guard.identities[id].reply)
+    assert decisive and guard.scores["stopped"]
+    viewer._restart()
+    play(viewer, 2)
