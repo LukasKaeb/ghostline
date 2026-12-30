@@ -77,15 +77,19 @@ Press `P` or enable **Display → Predictions**. The blue dot marks one second a
 
 ### What the forecast can use
 
-The forecast starts with the tracker's straight-flight and turning models. When the estimated speed exceeds 16 m/s on consecutive scans, the viewer blends in a learned forecast. The blend reaches full strength at 20 m/s. The highest sustained speed stays with that continuous track. A fresh track starts with empty history even if it recovers an old ID.
+The forecast starts from the tracker's position and velocity. A recurrent network adds a learned offset at every speed. A fresh track starts with empty history even if it recovers an old ID.
 
-The [predictor](../autotrack/forecast.py) uses sensor-derived estimates relative to the city centre, uncertainty and contact history. Its recurrent network learns offsets from constant velocity. Flight plans, true positions and future observations stay out of inference. Only the overlay changes. Steering and tracking continue to use the filter.
+The [predictor](../autotrack/forecast.py) uses sensor-derived estimates, their uncertainty and contact history, the motion model's own prediction, and the distances to nearby buildings and to the edge of the flight area. The tracker has the same map. Flight plans, true positions and future observations stay out of inference. Only the overlay changes. Steering and tracking continue to use the filter.
 
-The [bundled weights](../autotrack/forecast.npz) run on the CPU. The optional [training script](../scripts/train_forecast.py) uses MLX on Apple silicon and **overwrites the weights** after training on 79 simulations. Use a separate checkout if you want to keep the reference model.
+The [bundled weights](../autotrack/forecast.npz) run on the CPU. To refit them, simulate flights first and then train with PyTorch, on a graphics card if there is one. The last command **overwrites the weights** unless you add `--out`.
 
 ```sh
-uv run --with mlx==0.33.0 python scripts/train_forecast.py
+uv run python scripts/forecast_data.py flights --runs 1240
+uv run python scripts/forecast_data.py checks --first 500 --modes fast city maze storm --runs 96
+uv run --with torch python scripts/train_forecast.py flights checks
 ```
+
+The simulated flights take a few hours of processor time. An interrupted call continues where it stopped.
 
 ## Challenges
 

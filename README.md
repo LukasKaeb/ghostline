@@ -37,14 +37,22 @@ Across 24 simulated cities, the tracker matched **90.0%** of drone observations 
 
 | Scenario | Coverage | IDF1 | Position RMSE | Mean error at +2 s |
 | --- | ---: | ---: | ---: | ---: |
-| Standard city | 90.0% | 0.933 | 4.85 m | 7.67 m |
-| Low flight in a maze | 65.6% | 0.739 | 6.24 m | 9.12 m |
-| Racing | 84.8% | 0.798 | 6.89 m | 21.03 m |
-| Combined sensor faults | 82.9% | 0.793 | 7.93 m | 17.63 m |
+| Standard city | 90.0% | 0.933 | 4.85 m | 5.92 m |
+| Low flight in a maze | 65.6% | 0.739 | 6.24 m | 6.94 m |
+| Racing | 84.8% | 0.798 | 6.89 m | 19.88 m |
+| Combined sensor faults | 82.9% | 0.793 | 7.93 m | 15.80 m |
 
 Each row averages 24 runs of 70 seconds on seeds outside the training set. IDF1 measures whether the same ID stays with each drone. The maze exposes the cost of long gaps in coverage. Racing makes sudden turns especially expensive to forecast.
 
 [See all 24 paired runs, metric definitions and reproduction commands →](docs/benchmarks.md)
+
+## Where will it be in two seconds?
+
+A small recurrent network corrects the motion model's forecast. It now knows where the buildings stand, works at every speed and learned from 1,239 simulated flights. Before, it learned from 79 and only helped with fast drones. The new forecast was closer in **all 96 paired runs**.
+
+![Left: a maze flight from above. The new forecasts land closer to the real path through a turn. Right: mean error fell from 7.7 to 5.9 m in the standard city, 9.1 to 6.9 m in the maze, 17.6 to 15.8 m with combined faults and 21.0 to 19.9 m in racing.](docs/assets/forecast.svg)
+
+Racing gains the least. Its forecasts suffer most from uncertainty about the drone's current position and speed.
 
 ## How it works
 
@@ -52,7 +60,7 @@ Each row averages 24 runs of 70 seconds on seeds outside the training set. IDF1 
 
 1. **Choose the next scan.** Every 250 ms, the [director](autotrack/director.py) weighs the value of revisiting uncertain tracks against the chance of finding a new drone and the time it takes to turn each dish.
 2. **Maintain identity.** The [tracker](autotrack/tracker.py) weighs competing explanations for missed, merged and false detections. A cubature Kalman filter combines motion models for straight flight and turns. A building blocking a scan changes how much a missed detection counts.
-3. **Predict and check.** For sustained high speeds, the [forecaster](autotrack/forecast.py) blends in a recurrent model trained on separate simulations. It uses track history. It never receives flight plans, true positions or future readings. The [scorer](autotrack/session.py) checks the prediction against the original drone even if the track disappears.
+3. **Predict and check.** The [forecaster](autotrack/forecast.py) corrects the motion model with a recurrent network trained on separate simulations. It uses track history and the map of buildings. It never receives flight plans, true positions or future readings. The [scorer](autotrack/session.py) checks the prediction against the original drone even if the track disappears.
 
 ## Run the checks
 

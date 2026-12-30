@@ -127,14 +127,14 @@ class Session:
         self.cover.update(time, {d.id: bool(h) for d, h in zip(self.sim.active, hidden)}, matched)
 
         # A track can inherit a lost id. Only uninterrupted estimates share a history.
-        self._predictors = {t: self._predictors.get(t) or FlightForecast() for t in tracks}
-        centre = self.sim.flight_box.mean(axis=0)
+        self._predictors = {t: self._predictors.get(t) or FlightForecast(self.sim.obstacles, self.sim.flight_box)
+                            for t in tracks}
 
         def view(t):
             ages = tuple(time - t.seen_by.get(dish, -np.inf) for dish in dishes)
             blocked_for = frozenset(i for i, dish in enumerate(dishes)
                                     if ages[i] > 0 and not dish.line_of_sight(t.position[None])[0])
-            path, cov = self._predictors[t].predict(t, centre, time)
+            path, cov = self._predictors[t].predict(t, time)
             return TrackView(t.position.copy(), t.velocity.copy(), t.P[:3, :3].copy(), t.position_sigma,
                              ages, blocked_for, time - t.last_seen, path, cov)
 
