@@ -12,7 +12,7 @@ from autotrack.city import CHALLENGES, DT, FLIGHT_BOX
 from autotrack.demo import Sweep, run
 from autotrack.filter import Belief, correct, project
 from autotrack.flight import Drone, FlightSimulation
-from autotrack.forecast import _AXES, _ORDER, surroundings
+from autotrack.forecast import _AXES, _ORDER, Paths, surroundings
 from autotrack.metrics import Metrics
 from autotrack.sensors import wrap
 from autotrack.session import Session
@@ -566,6 +566,28 @@ def test_forecast_turns_with_the_city():
         np.testing.assert_allclose(turned, plain[:, order], atol=1e-5)
 
 
+def test_paths_say_how_surprising_a_position_is():
+    """Two equally likely ways around a building, and nothing in between."""
+    ends = np.array([[-50., 0, 100], [50, 0, 100]])
+    paths = Paths(np.array([0.5, 0.5]), np.stack((ends / 2, ends), axis=1), np.tile(np.eye(3) * 25, (2, 2, 1, 1)))
+    assert paths.surprise(ends[0]) < 0.05 and paths.surprise(ends[1]) < 0.05
+    assert paths.surprise(ends.mean(axis=0)) == 1
+    rng = np.random.default_rng(1)
+    drawn = ends[rng.integers(2, size=400)] + 5 * rng.normal(size=(400, 3))
+    levels = np.array([paths.surprise(place) for place in drawn])
+    assert np.mean(levels <= 0.5) == pytest.approx(0.5, abs=0.07)
+    assert np.mean(levels <= 0.9) == pytest.approx(0.9, abs=0.05)
+
+
+@pytest.mark.parametrize("challenge", ["city", "fast"])
+def test_stated_regions_hold_most_drones(challenge):
+    """Regions that should hold 90% of the drones in two seconds."""
+    session = Session(41, challenge=challenge)
+    for _ in range(240):
+        snapshot = session.step()
+    assert 0.8 < snapshot.scores["forecast_honest"] < 0.99
+
+
 def test_forecast_is_scored_against_the_original_drone_even_after_track_loss(monkeypatch):
     scenario = replace(CHALLENGES["city"], buildings=0, drones=1, arrivals=0)
     session = Session(0, challenge=scenario)
@@ -575,8 +597,9 @@ def test_forecast_is_scored_against_the_original_drone_even_after_track_loss(mon
             break
     (track_id, track), = first.tracks.items()
     assert track.forecast.shape == (2, 3)
-    assert np.linalg.eigvalsh(track.forecast_cov).min() > 0
-    assert np.trace(track.forecast_cov) > np.trace(track.cov)
+    assert track.paths.points.shape[1:] == (2, 3)
+    assert track.paths.chances.sum() == pytest.approx(1)
+    assert np.linalg.eigvalsh(track.paths.covs).min() > 0
 
     monkeypatch.setattr(session.system, "step", lambda time, scan: [])
     for _ in range(round(2 / DT) - 1):

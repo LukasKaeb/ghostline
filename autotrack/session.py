@@ -11,7 +11,7 @@ import numpy as np
 from .city import CHALLENGES, DT, Challenge, build_city, make_drone
 from .director import Director
 from .flight import FlightForces
-from .forecast import FORECAST_SECONDS, FORECAST_STEPS, FlightForecast
+from .forecast import FORECAST_SECONDS, FORECAST_STEPS, FlightForecast, Paths
 from .metrics import Metrics
 from .tracker import Track
 
@@ -26,7 +26,7 @@ class TrackView:
     blocked_for: frozenset[int]  # dishes that have a building in the way
     unseen: float  # seconds since any dish detected it
     forecast: np.ndarray  # one position per second, starting one second ahead
-    forecast_cov: np.ndarray  # position covariance at the end of the forecast
+    paths: Paths  # what else it may do, with probabilities
 
     @property
     def seen_by(self) -> frozenset[int]:
@@ -96,7 +96,7 @@ class Session:
         self._predictors: dict[Track, FlightForecast] = {}
         self._forecasts = deque(maxlen=FORECAST_STEPS)
         self._error_sum = 0.0
-        self._checked = 0
+        self._checked = self._expected = 0
 
     def add_drone(self, racing: bool | None = None) -> None:
         """A new drone flies in from outside. The tracker is not told."""
@@ -134,22 +134,24 @@ class Session:
             ages = tuple(time - t.seen_by.get(dish, -np.inf) for dish in dishes)
             blocked_for = frozenset(i for i, dish in enumerate(dishes)
                                     if ages[i] > 0 and not dish.line_of_sight(t.position[None])[0])
-            path, cov = self._predictors[t].predict(t, time)
+            path, paths = self._predictors[t].predict(t, time)
             return TrackView(t.position.copy(), t.velocity.copy(), t.P[:3, :3].copy(), t.position_sigma,
-                             ages, blocked_for, time - t.last_seen, path, cov)
+                             ages, blocked_for, time - t.last_seen, path, paths)
 
         views = {t.id: view(t) for t in tracks}
         # Keep the original match, even if the tracker loses the drone or changes its id later.
         errors = {}
         if len(self._forecasts) == self._forecasts.maxlen:
-            for drone, (track, point) in self._forecasts.popleft().items():
+            for drone, (track, point, paths) in self._forecasts.popleft().items():
                 if drone in truth:
                     errors[track] = float(np.linalg.norm(point - truth[drone]))
-        self._forecasts.append({d: (t, views[t].forecast[-1]) for d, t in matched.items()})
+                    self._expected += paths.surprise(truth[drone]) <= 0.9
+        self._forecasts.append({d: (t, views[t].forecast[-1], views[t].paths) for d, t in matched.items()})
         self._error_sum += sum(errors.values())
         self._checked += len(errors)
         scores = self.metrics.summary()
         scores["forecast_mae"] = self._error_sum / self._checked if self._checked else np.nan
+        scores["forecast_honest"] = self._expected / self._checked if self._checked else np.nan
         scores["forecast_count"] = self._checked
 
         return Snapshot(

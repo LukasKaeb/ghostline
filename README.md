@@ -37,10 +37,10 @@ Across 24 simulated cities, the tracker matched **90.0%** of drone observations 
 
 | Scenario | Coverage | IDF1 | Position RMSE | Mean error at +2 s |
 | --- | ---: | ---: | ---: | ---: |
-| Standard city | 90.0% | 0.933 | 4.85 m | 5.92 m |
-| Low flight in a maze | 65.6% | 0.739 | 6.24 m | 6.94 m |
-| Racing | 84.8% | 0.798 | 6.89 m | 19.88 m |
-| Combined sensor faults | 82.9% | 0.793 | 7.93 m | 15.80 m |
+| Standard city | 90.0% | 0.933 | 4.85 m | 5.79 m |
+| Low flight in a maze | 65.6% | 0.739 | 6.24 m | 6.87 m |
+| Racing | 84.8% | 0.798 | 6.89 m | 19.77 m |
+| Combined sensor faults | 82.9% | 0.793 | 7.93 m | 15.69 m |
 
 Each row averages 24 runs of 70 seconds on seeds outside the training set. IDF1 measures whether the same ID stays with each drone. The maze exposes the cost of long gaps in coverage. Racing makes sudden turns especially expensive to forecast.
 
@@ -50,7 +50,9 @@ Each row averages 24 runs of 70 seconds on seeds outside the training set. IDF1 
 
 A small recurrent network corrects the motion model's forecast. It now knows where the buildings stand, works at every speed and learned from 1,239 simulated flights. Before, it learned from 79 and only helped with fast drones. The new forecast was closer in **all 96 paired runs**.
 
-![Left: a maze flight from above. The new forecasts land closer to the real path through a turn. Right: mean error fell from 7.7 to 5.9 m in the standard city, 9.1 to 6.9 m in the maze, 17.6 to 15.8 m with combined faults and 21.0 to 19.9 m in racing.](docs/assets/forecast.svg)
+![Left: a maze flight from above. The new forecasts land closer to the real path through a turn. Right: mean error fell from 7.7 to 5.8 m in the standard city, 9.1 to 6.9 m in the maze, 17.6 to 15.7 m with combined faults and 21.0 to 19.8 m in racing.](docs/assets/forecast.svg)
+
+The forecast also keeps **three possible paths** open, each with a probability. Regions meant to hold 90% of the drones held 87% to 93%, depending on the scenario. The old ellipse held 81% to 96%.
 
 Racing gains the least. Its forecasts suffer most from uncertainty about the drone's current position and speed.
 

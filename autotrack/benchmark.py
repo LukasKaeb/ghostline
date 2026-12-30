@@ -21,7 +21,7 @@ from .session import Session
 DURATION = 70.0
 COLUMNS = {  # name: (heading, format)
     "error": ("error m", "{:.2f}"), "coverage": ("coverage", "{:.1%}"), "rmse": ("rmse m", "{:.2f}"),
-    "forecast_mae": ("2s MAE m", "{:.2f}"),
+    "forecast_mae": ("2s MAE m", "{:.2f}"), "forecast_honest": ("2s honest", "{:.1%}"),
     "false_rate": ("false", "{:.1%}"), "switches": ("switches", "{:.2f}"), "identity": ("identity", "{:.3f}"),
     "honest": ("honest", "{:.1%}"), "held": ("held", "{:.0f}"), "lost": ("lost", "{:.0f}"), "ms": ("ms/step", "{:.0f}"),
 }
