@@ -29,7 +29,7 @@ From the overview, press **F** to [see the wind across the city](docs/guide.md#i
 | --- | --- |
 | [![City with track estimates and four live dish cameras](docs/assets/city.png)](docs/assets/city.png) | [![Three contacts visible to the fourth dish, with one track behind a building](docs/assets/dish.png)](docs/assets/dish.png) |
 
-For a headless demo, run `uv run --locked --no-dev python -m autotrack.demo` and open the generated `replay.html` in a browser. The [guide](docs/guide.md) covers all 14 scenarios, controls, training and the original `autotrack` Python API.
+For a headless demo, run `uv run --locked --no-dev python -m autotrack.demo` and open the generated `replay.html` in a browser. The [guide](docs/guide.md) covers all 15 scenarios, controls, training and the original `autotrack` Python API.
 
 ## Does steering help?
 
@@ -86,6 +86,18 @@ How sure it must be depends on the time left. Far from the building it takes 99%
 ![Of 300 intruders, questions and flight path together stopped 293 and removed 9 friends. Flight path only: 291 and 32. Questions only: 128 and 0.](docs/assets/guard.svg)
 
 Try it with `uv run --locked ghostline guard --seed 805`.
+
+## Which cell window is next?
+
+Drones that bring drugs and phones to prisons are a real problem: England and Wales counted [1,712 drone incidents](https://www.gov.uk/government/statistics/hmpps-annual-digest-april-2024-to-march-2025/hmpps-annual-digest-2024-to-2025--2) in the year to March 2025. In prison mode, four drones carry parcels to the windows of four wings at night, while six harmless ones fly nearby. Officers need ten seconds to reach the right wing, so the system must read each drone's destination from its course.
+
+![Prison 802 at night. Two wings are red because the system has named them, yellow drones are still unknown, and rings mark where the smugglers took off.](docs/assets/prison.png)
+
+In 50 nights that played no part in the tuning, it named the right wing for **189 of 200 deliveries**, and for **135** of them at least ten seconds ahead. Waiting until a drone stops at a wing gives 106. That simple rule raised only one false alarm, though, against 31 here.
+
+![Of 200 deliveries, weighing all goals named the right wing in time for 135, late for 54 and the wrong wing for 11, with 31 false alarms. Waiting: 106, 94 and 0, with 1 false alarm. Straight ahead: 79, 0 and 121, with 70 false alarms.](docs/assets/prison.svg)
+
+Try it with `uv run --locked ghostline prison --seed 802`.
 
 ## How it works
 

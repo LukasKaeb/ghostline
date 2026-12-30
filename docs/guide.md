@@ -124,6 +124,28 @@ Dashes run from a dish to the drone it asks. The answer stands next to the track
 
 The table lists the probability that a drone is hostile and when it could arrive. A track can stay unknown at 95% while it is far away, because there is still time to ask again. Only a drone that a dish sees at that moment can be removed. The list at the top left marks a removed friend as **MISTAKE** and an intruder that got through as **BREACH**.
 
+### Watch a prison at night
+
+```sh
+uv run --locked ghostline prison --seed 802
+```
+
+Four drones bring parcels to the cell windows. Six others deliver to gardens in the village or take pictures close to the wall. The dishes stand inside the wall, and a benchmark run lasts 140 seconds.
+
+The system makes two calls for each delivery, and it cannot take either back:
+
+1. **Alarm**: a delivery is on its way. The point where the drone was first seen is marked as its launch point.
+2. **Wing**: officers go to that wing, which turns red. They need ten seconds before the drone is at the window.
+
+| Colour | Meaning |
+| --- | --- |
+| Blue circle | The prison's own patrol drone, which reports its position |
+| Yellow brackets | Unknown |
+| Red diamond | A drone with an alarm |
+| Small red diamond | A smuggler in truth. The system does not know this. |
+
+The table lists the chance that a drone brings something, when it could be over the wall, and its wing. A question mark means that the wing is only the best guess so far. The list at the top left says what became of each call: officers were in time, **LATE**, at the wrong wing (**DELIVERED**), or called for nothing (**MISTAKE**).
+
 ## Challenges
 
 Pass a scenario name to `uv run ghostline` or choose one in **Settings**. The tracker uses the same initial configuration across all scenarios.
@@ -141,6 +163,7 @@ Pass a scenario name to `uv run ghostline` or choose one in **Settings**. The tr
 | `outage` | Dishes go silent without notice. | The tracker reduces trust in sensors that miss expected contacts. |
 | `storm` | Crossings, clutter, bias, outliers, missed detections and an outage coincide. | Several failure modes test the same tracker at once. |
 | `guard` | Six intruders head for one building among friendly drones. | The dishes [ask drones to identify themselves](#guard-a-building) and watch where they fly. |
+| `prison` | Four drones bring parcels to a prison at night. Others only pass by. Drones close to the ground or a wall are detected 40% less often. | The system compares each course with [all the places it could lead to](#watch-a-prison-at-night). |
 
 ## Use the tracker in a simulation
 
@@ -187,6 +210,7 @@ See [the 2D setup](../autotrack/demo.py) for a complete example using `TrackingS
 | [Placement](../autotrack/placement.py) | Where the dishes stand |
 | [Returns](../autotrack/returns.py) | Where fast drones turn up again after a gap |
 | [Guard](../autotrack/guard.py) | Transponders, identification, removals and their scores |
+| [Prison](../autotrack/prison.py) | Missions, reading a drone's destination, alarms and their scores |
 | [Forecast](../autotrack/forecast.py), [session](../autotrack/session.py) | Per-track inference, delayed evaluation and snapshots |
 | [Viewer](../autotrack/viewer.py), [models](../autotrack/models.py) | Cameras, controls and 3D geometry |
 | [Metrics](../autotrack/metrics.py), [benchmark](../autotrack/benchmark.py) | Matching, scoring and reproducible scenario runs |

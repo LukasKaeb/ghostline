@@ -1,6 +1,6 @@
 # Tracking benchmarks
 
-[Ghostline](../README.md) · [Raw scores](results/director.csv) · [Sweep baseline](results/sweep.csv) · [Planned positions](results/placed.csv) · [Guard mode](results/guard.csv) · [Metric definitions](../autotrack/metrics.py)
+[Ghostline](../README.md) · [Raw scores](results/director.csv) · [Sweep baseline](results/sweep.csv) · [Planned positions](results/placed.csv) · [Guard mode](results/guard.csv) · [Prison](results/prison.csv) · [Metric definitions](../autotrack/metrics.py)
 
 ## What changes when the dishes choose where to look?
 
@@ -108,6 +108,20 @@ An earlier version always needed 96% certainty. An intruder first seen close to 
 
 The table uses seeds 325–374, which were run once after everything was fixed. The system knows how often transponders fail or lie in this simulation. Real rates would have to be measured first.
 
+### Which wing in the prison
+
+Four deliveries and six harmless drones per night, 140 simulated seconds, seeds 900–949. They were run once after everything was fixed. A wing counts as named in time if the call comes at least 10 s before the drone is at the window. All three rules use the same tracker.
+
+| Rule | In time | Too late | Wrong wing | False alarms | Alarm before the wall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Weigh all goals | 135 / 200 | 54 | 11 | 31 | 10.0 s |
+| Wait until it stops at a wing | 106 / 200 | 94 | 0 | 1 | 0.0 s |
+| First wing straight ahead | 79 / 200 | 0 | 121 | 70 | 12.1 s |
+
+The first rule compares each drone's course and braking with 40 windows and a grid of other places. It also steers the dishes towards likely deliveries, the other two do not. It gives up some certainty for time: in half of the nights it raised at least one false alarm. No delivery went unnoticed under any rule. The launch point of a smuggler was typically found to within about 4 m.
+
+The site, the flights and the ten seconds are made up. Echoes from walls are only modelled as 40% fewer detections within 12 m of the ground or a wall. A real radar would struggle more there. The prior of 30% deliveries is close to the share in this simulation, and real nights are quieter.
+
 ### How to read the scores
 
 - **Coverage** is the fraction of simulated drone observations matched to a confirmed track. At each scan, [the scorer](../autotrack/metrics.py) finds a one-to-one assignment with distances capped at 30 m. It rejects matches at or above that limit. An estimate can count even during an occlusion.
@@ -131,9 +145,10 @@ uv run --locked --python 3.12 python -m autotrack.benchmark city --seeds 201-224
 uv run --locked --python 3.12 python -m autotrack.benchmark city maze fast storm --seeds 201-224 --jobs 8 --placed --csv placed.csv
 uv run --locked --python 3.12 python -m autotrack.benchmark crossing swarm evasive crowd clutter weak glint misaligned outage --seeds 201-212 --jobs 8 --placed --csv placed-others.csv
 uv run --locked --python 3.12 python -m autotrack.benchmark guard --seeds 325-374 --jobs 8 --csv guard.csv
+uv run --locked --python 3.12 python -m autotrack.benchmark prison --seeds 900-949 --jobs 8 --csv prison.csv
 ```
 
-The bundled `guard.csv` also holds the runs with `--guard-policy behaviour` and `--guard-policy replies`.
+The bundled `guard.csv` also holds the runs with `--guard-policy behaviour` and `--guard-policy replies`, and `prison.csv` those with `--prison-policy waiting` and `--prison-policy straight`.
 
 The bundled `placed.csv` holds both runs with planned positions. For the corner dishes in the nine other scenarios, leave out `--placed`.
 
