@@ -8,6 +8,7 @@ Needs ffmpeg and a graphics adapter. The scores go to a JSON file next to the vi
 import argparse
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,11 +38,12 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=201)
     parser.add_argument("--seconds", type=float, default=70)
     parser.add_argument("--drone", type=int, default=1, help="simulated drone whose track the second half follows")
+    parser.add_argument("--placed", action="store_true", help="put the dishes where they see the most, not at the corners")
     args = parser.parse_args()
 
     clock = 0.0
     module.time = SimpleNamespace(perf_counter=lambda: clock)  # one video frame per drawn frame, however long it takes
-    viewer = module.Viewer(RenderCanvas(size=(1920, 1080)), args.seed, args.challenge)
+    viewer = module.Viewer(RenderCanvas(size=(1920, 1080)), args.seed, replace(CHALLENGES[args.challenge], placed=args.placed))
     viewer._look(None)
     viewer.show["Predictions"] = True
     encoder = subprocess.Popen(

@@ -509,6 +509,32 @@ def test_city(seed):
     assert snapshot.scores["identity"] > 0.85 and snapshot.scores["error"] < 7.5
 
 
+def test_placed_dishes_leave_far_less_airspace_unseen():
+    """In a low maze the corner dishes cannot see more than a third of it."""
+    unseen = {}
+    for placed in (False, True):
+        shares = []
+        for seed in range(5):
+            sim, system = build_city(seed, challenge=replace(CHALLENGES["maze"], placed=placed))
+            air = np.random.default_rng(seed).uniform(*sim.flight_box, (2000, 3))
+            air = air[~sim.obstacles.contains(air)]
+            shares.append(1 - np.any([dish.line_of_sight(air) for dish in system.sensors], axis=0).mean())
+            places = np.array([dish.position for dish in system.sensors])
+            assert np.all(np.any((places[:, :2] == 0) | (places[:, :2] == 1000), axis=1))
+            assert len(np.unique(places, axis=0)) == 4
+        unseen[placed] = np.mean(shares)
+    assert unseen[False] > 0.33 and unseen[True] < 0.06
+
+
+def test_placed_dishes_do_not_change_the_flights():
+    corners, placed = (build_city(3, challenge=replace(CHALLENGES["fast"], placed=p))[0] for p in (False, True))
+    for sim in (corners, placed):
+        for _ in range(40):
+            sim.advance(DT)
+    for a, b in zip(corners.active, placed.active, strict=True):
+        np.testing.assert_array_equal(a.position, b.position)
+
+
 def test_racing_drones_are_fast_and_still_tracked():
     """Without expecting harder turns from faster drones, the tracker scored an identity of about 0.8."""
     session, speeds = Session(1, challenge="fast"), []

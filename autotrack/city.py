@@ -12,6 +12,7 @@ from .director import Director
 from .filter import Kinematic, Switching, Wandering
 from .flight import CLEARANCE, Drone, FlightSimulation
 from .obstacles import Obstacles
+from .placement import place_dishes
 from .returns import Returns
 from .sensors import AngularSensor
 from .sim import Flaws
@@ -41,6 +42,7 @@ class Challenge:
     ceiling: float = FLIGHT_BOX[1, 2]
     wind: float = 4.0  # m/s, plus gusts
     dishes: int = 4
+    placed: bool = False  # the dishes stand where they see the most, and not at the corners
     flaws: Flaws = Flaws()
 
 
@@ -126,17 +128,21 @@ def build_city(
     drones += [
         make_drone(c.drones + 1 + i, rng, buildings, arriving=True, start=20.0 + 15 * i, challenge=c)
         for i in range(c.arrivals)]
+    flight_box = [FLIGHT_BOX[0], [*FLIGHT_BOX[1, :2], c.ceiling]]
+    sites = ((0, 0, 0.8), (SIZE, 0, 2.4), (SIZE, SIZE, -2.4), (0, SIZE, -0.8))[: c.dishes]
+    if c.placed:  # they start by looking at the centre
+        sites = [(x, y, np.arctan2(SIZE / 2 - y, SIZE / 2 - x))
+                 for x, y in place_dishes(c.dishes, buildings, SIZE, DISH_HEIGHT, flight_box)]
     dishes = [
         AngularSensor(
             (x, y, DISH_HEIGHT), max_range=1300, fov=np.radians(30), range_sigma=3, angle_sigma=np.radians(0.5),
             slew_rate=np.radians(90), pointing=(azimuth, 0.2), pd=0.9, false_alarms=0.3, obstacles=buildings)
-        for x, y, azimuth in ((0, 0, 0.8), (SIZE, 0, 2.4), (SIZE, SIZE, -2.4), (0, SIZE, -0.8))[: c.dishes]
+        for x, y, azimuth in sites
     ]
     director = director_type([[0, 0, 0], [SIZE, SIZE, 300]], cells=12, aims=5)
     # Drones climb slowly. Gusts hardly move them off a straight course, but a turn soon changes all of the velocity.
     speed = (10.0, 10.0, 3.0)
     motion = Switching(Kinematic(3, 0.5, (speed,)), Wandering(3, (7.0, 7.0, 2.0), (speed,), memory=4.0))
-    flight_box = [FLIGHT_BOX[0], [*FLIGHT_BOX[1, :2], c.ceiling]]
     # Beyond 40 m the tracker no longer knows which street the drone is in.
     tracker = Tracker(motion, lost_sigma=40, returns=Returns(buildings, flight_box))
     wind = c.wind * np.array([1, 0.375, 0])
