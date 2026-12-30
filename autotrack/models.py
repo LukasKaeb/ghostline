@@ -62,10 +62,13 @@ def contour_lines(triangles: np.ndarray, levels) -> np.ndarray:
     return np.concatenate(pairs).astype(np.float32)
 
 
-def make_streets() -> gfx.Group:
-    """Roads between the blocks, with marks and trees. Close to the ground they show how fast a drone flies."""
+def make_streets(lanes=tuple(range(100, int(SIZE), 200)), wood: int = 0) -> gfx.Group:
+    """Roads between the blocks, with marks and trees. Close to the ground they show how fast a drone flies.
+
+    wood: how many more trees stand together in the north-east.
+    """
     flat, dash, crown = gfx.plane_geometry(1, 1), "#aab1b4", "#30363a"
-    lanes, reach = np.arange(100, SIZE, 200), SIZE + 160
+    lanes, reach = np.asarray(lanes), SIZE + 160
     roads, marks = [], []
     for turned in (False, True):
         def place(along, across, length, width, z):
@@ -87,6 +90,11 @@ def make_streets() -> gfx.Group:
                         matrix = np.diag([size, size, size, 1.0])
                         matrix[:3, 3] = (*(spot + rng.uniform(-3, 3, 2)), 6 * size)
                         trees.append(matrix)
+    for spot in rng.uniform(730, SIZE - 20, (wood, 2)):
+        if np.abs(spot[:, None] - lanes).min() > 17:
+            matrix = np.diag([1.0, 1, rng.uniform(0.8, 1.4), 1])
+            matrix[:3, 3] = (*spot, 6 * matrix[2, 2])
+            trees.append(matrix)
     group = gfx.Group()
     for geometry, colour, places in (
         (flat, "#0f1213", roads), (flat, dash, marks), (gfx.cone_geometry(4.5, 12, radial_segments=7), crown, trees)):
@@ -101,7 +109,8 @@ def make_streets() -> gfx.Group:
 class Building(gfx.Mesh):
     TILE = 32.0  # metres covered by one repeat of the facade texture
 
-    def __init__(self, lo, hi):
+    def __init__(self, lo, hi, lit: bool = False):
+        """lit: rows of small windows with light in some of them, for the wings of a prison at night."""
         size = hi - lo
         geometry = gfx.box_geometry(*size)
         points, normals = geometry.positions.data, geometry.normals.data
@@ -110,8 +119,8 @@ class Building(gfx.Mesh):
         roof = np.abs(normals[:, 2]) > 0.5
         uv = np.stack([np.where(roof, 0.01, u), np.where(roof, 0.01, v)], axis=1).astype(np.float32)
         geometry = gfx.Geometry(indices=geometry.indices.data, positions=points, normals=normals, texcoords=uv)
-        texture = gfx.TextureMap(gfx.Texture(self._facade(), dim=2, generate_mipmaps=True), wrap="repeat")
-        self.solid = gfx.MeshStandardMaterial(map=texture, roughness=0.9)
+        texture = gfx.TextureMap(gfx.Texture(self._cells() if lit else self._facade(), dim=2, generate_mipmaps=True), wrap="repeat")
+        self.solid = gfx.MeshBasicMaterial(map=texture) if lit else gfx.MeshStandardMaterial(map=texture, roughness=0.9)
         self.ghost = gfx.MeshStandardMaterial(map=texture, roughness=0.9, **see_through(0.15))
         super().__init__(geometry, self.solid)
         self.local.position = (lo + hi) / 2
@@ -125,6 +134,17 @@ class Building(gfx.Mesh):
         image = np.full((128, 128, 4), (54, 59, 62, 255), np.uint8)
         image[::16, :, :3] = 112
         image[:, ::64, :3] = 84
+        return image
+
+    @staticmethod
+    def _cells() -> np.ndarray:
+        """Four floors of cell windows on a floodlit wall."""
+        image = np.full((128, 128, 4), (74, 79, 81, 255), np.uint8)
+        light = np.random.default_rng(3).random((8, 8)) < 0.35
+        for row in range(8):
+            for column in range(8):
+                y, x = 16 * row + 5, 16 * column + 5
+                image[y:y + 6, x:x + 6, :3] = (214, 210, 190) if light[row, column] else (22, 25, 27)
         return image
 
 
@@ -165,6 +185,23 @@ class Zone(gfx.Group):
         """Red while an intruder has just got through."""
         self.floor.material.color = self.rim.material.color = DRONE_COLOURS[True] if on else WHITE
         self.floor.material.opacity = 0.2 if on else 0.05
+
+
+class WingGlow(gfx.Mesh):
+    """Prison mode: yellow light over a wing that may be next, red once it is named."""
+
+    def __init__(self, lo, hi):
+        size = hi - lo + 2.5
+        super().__init__(gfx.box_geometry(*size), gfx.MeshBasicMaterial(color=CONTACT, **see_through(0, depth_test=False)))
+        self.edges = gfx.Line(
+            gfx.Geometry(positions=box_edges(size)), gfx.LineSegmentMaterial(3, color=CONTACT, **see_through(0, depth_test=False)))
+        self.add(self.edges)
+        self.local.position = (lo + hi) / 2
+
+    def show(self, chance: float, named: bool) -> None:
+        for material, opacity in ((self.material, 0.3), (self.edges.material, 0.95)):
+            material.color = VERDICTS["threat" if named else "unknown"]
+            material.opacity = opacity * chance
 
 
 def merge(*parts) -> gfx.Geometry:

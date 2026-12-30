@@ -112,10 +112,9 @@ def test_threat_ends_track_even_on_a_mistake_and_added_drone_gets_a_new_id(monke
     assert s.step().guard is None
 
 
-def test_guard_benchmark_only_extends_guard_csv(tmp_path, monkeypatch):
-    monkeypatch.setattr(benchmark, "DURATION", 25)
+def test_guard_benchmark_only_extends_guard_csv(tmp_path):
     jobs = [("guard", 800)]
-    scores = benchmark.run(jobs[0])
+    scores = benchmark.run(jobs[0], duration=25)
     assert scores["stopped"] > 0 and scores["warning"] > 0 and scores["decision"] > 0
     path = tmp_path / "guard.csv"
     benchmark.save_scores(path, jobs, [scores], "director")

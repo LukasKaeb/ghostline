@@ -4,10 +4,9 @@ from autotrack import benchmark
 from autotrack.demo import Sweep
 
 
-def test_csv_records_scores_by_seed_without_wall_clock_timings(tmp_path, monkeypatch):
-    monkeypatch.setattr(benchmark, "DURATION", 3.0)
+def test_csv_records_scores_by_seed_without_wall_clock_timings(tmp_path):
     jobs = [("city", 201), ("city", 202)]
-    scores = [benchmark.run(job, director=Sweep) for job in jobs]
+    scores = [benchmark.run(job, director=Sweep, duration=3) for job in jobs]
     path = tmp_path / "sweep.csv"
     benchmark.save_scores(path, jobs, scores, "sweep")
 

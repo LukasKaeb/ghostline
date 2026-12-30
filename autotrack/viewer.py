@@ -24,9 +24,10 @@ from .city import CHALLENGES, DT, HEIGHT, SIZE, Challenge, build_city
 from .flight import MAX_ROTOR_THRUST, RACING_THRUST, WEIGHT, FlightForces
 from .forecast import Paths
 from .guard import Identity
+from .prison import WINGS, Intent, PrisonView
 from .models import (
     BLACK, CONTACT, DRONE_COLOURS, FRIEND, GREY, HIDDEN, VERDICTS, WHITE, WIND, Building, Drone, Station, TrackMarker,
-    WindStreaks, Zone, make_land, make_streets, see_through)
+    WindStreaks, WingGlow, Zone, make_land, make_streets, see_through)
 from .session import FORECAST_SECONDS, RemoteSession, Snapshot, TrackView
 
 CENTRE = np.array([SIZE / 2, SIZE / 2, HEIGHT * 0.25])
@@ -122,17 +123,25 @@ def draw_dashes(paint, start, end, colour: int, thickness: float, phase: float =
             paint.add_line(tuple(start + a * way), tuple(start + b * way), colour, thickness)
 
 
-def describe(identity: Identity, short: bool = False) -> str:
+def describe(identity: Identity | Intent, short: bool = False) -> str:
     """The verdict in words. An open case adds how likely it is hostile and when it could arrive.
 
     The short form leaves out what the shape of the mark already says.
     """
-    parts = [identity.verdict.upper()] * (not short or identity.verdict == "threat")
+    parts = [word(identity).upper()] * (not short or identity.verdict == "threat")
+    if getattr(identity, "wing", None) is not None:
+        return f"TO THE {WINGS[identity.wing].upper()}"
     if identity.verdict == "unknown" and np.isfinite(identity.hostile):
         parts.append(f"{identity.hostile:.0%}")
     if identity.verdict != "friend" and np.isfinite(identity.arrival):
         parts.append(f"{identity.arrival:.0f} S")
     return (" · " if short else " ").join(parts)
+
+
+def word(identity: Identity | Intent) -> str:
+    """The verdict as the mode calls it. In a prison nobody is a friend but the drone on patrol."""
+    names = {"friend": "patrol", "threat": "alarm"} if isinstance(identity, Intent) else {}
+    return names.get(identity.verdict, identity.verdict)
 
 
 def draw_force(paint, origin: np.ndarray, vector: np.ndarray, colour: str) -> None:
@@ -242,7 +251,7 @@ class Viewer:
         if self.follow is not None and self.follow not in self.after.tracks:
             self.follow = None
             if self.after.guard is not None:  # removed at close range, so nothing would be left to see here
-                self.goal_distance = float(np.linalg.norm(OVERVIEW))
+                self.goal_distance = float(np.linalg.norm(self.overview))
         if self.after.guard is not None:
             self.answers.update({id: (self.after.time, dish, self._identity(id).reply)
                                  for dish, id in self.after.guard.asking.items()})
@@ -257,6 +266,15 @@ class Viewer:
     def now(self) -> float:
         """The simulated time on screen."""
         return self.before.time + self.blend * (self.after.time - self.before.time)
+
+    @property
+    def prison(self) -> PrisonView | None:
+        return self.after.guard if isinstance(self.after.guard, PrisonView) else None
+
+    @property
+    def overview(self) -> np.ndarray:
+        """Where the camera is in the overview, relative to the centre. A prison is lower than a city."""
+        return OVERVIEW * (0.66 if self.prison else 1)
 
     @property
     def accent(self) -> str:
@@ -280,6 +298,8 @@ class Viewer:
 
     def _events(self) -> list[tuple]:
         """Removals and breaches, the latest first: time, name, colour, what went wrong if anything, what happened, where."""
+        if self.prison:
+            return self._prison_events()
         guard = self.after.guard
         roof = np.array([*guard.building.mean(axis=0)[:2], guard.building[1, 2]])
         events = [(time, f"DRONE {drone}", THREAT, "BREACH", "an intruder got through", roof)
@@ -295,6 +315,30 @@ class Viewer:
             events.append((r.time, f"T-{r.track:03}", colour, wrong, text, r.position))
         return sorted(events, key=lambda event: -event[0])
 
+    def _prison_events(self) -> list[tuple]:
+        events = []
+        for c in self.prison.calls:
+            text = "a delivery is on its way" if c.wing is None else f"it flies to the {WINGS[c.wing].lower()}"
+            events.append((c.time, f"T-{c.track:03}", THREAT, None, text, c.position))
+        for o in self.prison.outcomes:
+            wing = "" if o.wing is None else WINGS[o.wing].lower()
+            colour, wrong, text = {
+                "in time": (WHITE, None, f"officers wait at the {wing}, told {o.lead:.0f} s before"),
+                "late": (THREAT, "LATE", f"officers had only {o.lead:.0f} s to reach the {wing}"),
+                "wrong wing": (THREAT, "DELIVERED", f"it went to the {wing} instead"),
+                "missed": (THREAT, "DELIVERED", f"nobody was sent to the {wing}"),
+                "false alarm": (WHITE, "MISTAKE", "that was no delivery")}[o.kind]
+            events.append((o.time, "FALSE ALARM" if o.drone is None else f"DRONE {o.drone}", colour, wrong, text, o.position))
+        return sorted(events, key=lambda event: -event[0])
+
+    def _update_wings(self) -> None:
+        """How likely each wing is next. A named wing stays red until the drone leaves."""
+        intents = [i for i in self.prison.identities.values() if i.verdict != "friend"]
+        named = {i.wing for i in intents if i.wing is not None and np.isfinite(i.arrival)}
+        for wing, glow in enumerate(self.glows):
+            chance = max((i.wings[wing] for i in intents if i.wing is None), default=0)
+            glow.show(1 if wing in named else 0.8 * chance, wing in named)
+
     def _update_guard(self) -> None:
         """The protected building and the zone around it."""
         guard, zone = self.after.guard, self.zone
@@ -305,7 +349,11 @@ class Viewer:
             if self.zone is None:
                 self.zone = Zone(guard.building, guard.reach)
                 self.scene.add(self.zone)
-            self.zone.alarm(any(0 <= self.now - time + DT < 2 * EFFECT for time, _ in guard.breaches))
+            through = [o.time for o in guard.outcomes if o.kind in ("late", "wrong wing", "missed")] if self.prison else [
+                time for time, _ in guard.breaches]
+            self.zone.alarm(any(0 <= self.now - time + DT < 2 * EFFECT for time in through))
+        if self.prison:
+            self._update_wings()
 
     # Scene
 
@@ -319,8 +367,14 @@ class Viewer:
         sun.shadow.camera.width = sun.shadow.camera.height = 1.5 * SIZE
         sun.shadow.camera.depth_range = (10, 2500)
         sun.shadow.bias = 0.0005
-        scene.add(sun, make_land(), make_streets())
-        self.blocks = [Building(lo, hi) for lo, hi in zip(self.buildings.lo, self.buildings.hi)]
+        night = self.prison is not None
+        if night:
+            sun.intensity = 0.9
+        scene.add(sun, make_land(), make_streets((100, 300, 700, 900), wood=260) if night else make_streets())
+        self.blocks = [Building(lo, hi, lit=night and i < len(WINGS))
+                       for i, (lo, hi) in enumerate(zip(self.buildings.lo, self.buildings.hi))]
+        self.glows = [WingGlow(lo, hi) for lo, hi in zip(self.buildings.lo[:4], self.buildings.hi[:4])] if night else []
+        scene.add(*self.glows)
         scene.add(*self.blocks)
 
         lines = []
@@ -483,7 +537,7 @@ class Viewer:
         # A dish that asks a track: dashes that run from the dish to it, in the colour of its verdict.
         points, colours = [np.full((2, 3), np.nan)], [np.zeros((2, 4))]
         # The answer can get the track removed in the same step. Then the dashes run to where it was.
-        places = {r.track: r.position for r in guard.removals if r.time == self.after.time} if guard else {}
+        places = {r.track: r.position for r in getattr(guard, "removals", ()) if r.time == self.after.time}
         places.update({id: position for id, (_, position) in tracks.items()})
         for i, id in guard.asking.items() if guard else ():
             if id in places and i < len(self.dishes):
@@ -505,7 +559,7 @@ class Viewer:
         self.follow, self.pov, self.chase = follow, None, None
         self.camera.fov = LENS
         if follow is None:
-            self.goal_distance = float(np.linalg.norm(OVERVIEW))
+            self.goal_distance = float(np.linalg.norm(self.overview))
         else:
             self.goal_distance = max(260.0, 9 * self.after.tracks[follow].sigma)
 
@@ -829,6 +883,13 @@ class Viewer:
                 [(x, y)], [front] = project(camera, rect, self.drones[id].local.position)
                 if front:
                     draw_mark(paint, x, y, 7 if large else 3, "threat", ink(THREAT), 0.8)
+        if self.prison and large:  # where the drones of the alarms came from
+            for c in self.prison.calls:
+                [(x, y)], [front] = project(camera, rect, np.r_[c.origin[:2], 1.0])
+                if front and c.wing is None:
+                    for r in (4, 9):
+                        paint.add_circle((x, y), r, ink(THREAT, 0.8), thickness=1.5)
+                    self._write(paint, x + 14, y - 8, f"LAUNCH T-{c.track:03}", 11, ink(THREAT, 0.9), bold=True)
         labels = []  # where the events of this picture are written, so that two at one place do not overlap
         for time, name, colour, wrong, text, position in self._events():
             # The snapshot that brings an event is on screen from one step earlier. What went wrong stays for longer.
@@ -1012,13 +1073,17 @@ class Viewer:
         figures = [(label, name, 170), ("SPEED KM/H", f"{3.6 * np.linalg.norm(velocity):.0f}", 95),
                    ("ALTITUDE M", f"{position[2]:.0f}", 95), ("HEADING", f"{heading:03.0f}", 80)]
         if identity:
-            asked = f"{identity.asked} x" + (f" {identity.reply.upper()}" if identity.reply else "")
+            if self.prison:
+                asked = "-" if identity.wing is None else WINGS[identity.wing].upper()
+            else:
+                asked = f"{identity.asked} x" + (f" {identity.reply.upper()}" if identity.reply else "")
             figures[2:] = [
-                ("VERDICT", identity.verdict.upper(), 110, colour),
-                ("HOSTILE", f"{identity.hostile:.0%}" if np.isfinite(identity.hostile) else "-", 80),
-                ("ARRIVES", f"{identity.arrival:.0f} S" if np.isfinite(identity.arrival) else "-", 80), ("ASKED", asked, 0)]
+                ("VERDICT", word(identity).upper(), 110, colour),
+                ("DELIVERY" if self.prison else "HOSTILE", f"{identity.hostile:.0%}" if np.isfinite(identity.hostile) else "-", 80),
+                ("ARRIVES", f"{identity.arrival:.0f} S" if np.isfinite(identity.arrival) else "-", 80),
+                ("WING" if self.prison else "ASKED", asked, 0)]
         elif guard is not None and self.show["True drones"]:  # the truth, like the drone itself
-            figures[3] = ("IN TRUTH", "INTRUDER" if self.chase in guard.intruders else "FRIENDLY", 0)
+            figures[3] = ("IN TRUTH", ("SMUGGLER" if self.prison else "INTRUDER") if self.chase in guard.intruders else "FRIENDLY", 0)
         self._draw_figures(paint, x + 18, y + 10, figures)
 
     def _draw_figures(self, paint, x: float, y: float, figures) -> None:
@@ -1060,6 +1125,12 @@ class Viewer:
         def alert(colour: str, *names: str) -> tuple:
             return (colour,) if any(np.nan_to_num(scores.get(name, 0)) > 0 for name in names) else ()
 
+        if self.prison:
+            return [
+                ("DELIVERIES", score("deliveries"), 100), ("WING NAMED IN TIME", score("in_time"), 150),
+                ("LATE / WRONG / MISSED", " / ".join(score(name) for name in ("late", "wrong_wing", "missed")), 165,
+                 *alert(THREAT, "late", "wrong_wing", "missed")),
+                ("FALSE ALARMS", score("false_alarms"), 110)] + [("MEAN NOTICE", score("lead", "{:.0f} S"), 110)] * wide
         figures = [
             ("STOPPED", score("stopped"), 85), ("GOT THROUGH", score("breaches"), 110, *alert(THREAT, "breaches")),
             ("FRIENDS / EMPTY REMOVED", f"{score('friends_removed')} / {score('empty_removals')}", 175,
@@ -1279,7 +1350,7 @@ class Viewer:
 
     def _draw_drones(self) -> None:
         s = self.after
-        for racing, name in ((False, "Camera drones"), (True, "Racing drones")):
+        for racing, name in ((False, "Camera drones"), (True, "Racing drones"))[: 1 if self.prison else 2]:
             colour = DRONE_COLOURS[racing] if s.guard is None else WHITE  # there red is for intruders
             imgui.text_colored(tint(colour), f"{sum((id in s.racing) == racing for id in s.drones)}")
             imgui.same_line(40)
@@ -1330,7 +1401,9 @@ class Viewer:
 
         imgui.text_disabled("What the system believes. Click to follow.")
         if imgui.begin_table("identities", 5, imgui.TableFlags_.scroll_y | imgui.TableFlags_.row_bg):
-            for heading, share in (("TRACK", 0.85), ("VERDICT", 1.1), ("HOSTILE", 1), ("ARRIVES", 0.95), ("ASKED", 1.1)):
+            for heading, share in (
+                    ("TRACK", 0.85), ("VERDICT", 1.1), ("CHANCE" if self.prison else "HOSTILE", 1), ("ARRIVES", 0.95),
+                    ("WING" if self.prison else "ASKED", 1.1)):
                 imgui.table_setup_column(heading, imgui.TableColumnFlags_.width_stretch, share)
             imgui.table_setup_scroll_freeze(0, 1)
             imgui.table_headers_row()
@@ -1343,7 +1416,7 @@ class Viewer:
                 if clicked:
                     self._look(id)
                 for text in (
-                    identity.verdict.upper() if identity.verdict == "threat" else identity.verdict,
+                    word(identity).upper() if identity.verdict == "threat" else word(identity),
                     f"{identity.hostile:.0%}" if np.isfinite(identity.hostile) else "-",
                     f"{identity.arrival:.0f} s" if np.isfinite(identity.arrival) else "-",
                 ):
@@ -1351,7 +1424,12 @@ class Viewer:
                     imgui.text(text)
                 imgui.pop_style_color()
                 imgui.table_next_column()
-                if id in asking:
+                if self.prison:
+                    known = identity.wing is not None
+                    best = identity.wing if known else int(np.argmax(identity.wings))
+                    likely = known or identity.wings[best] > 0.3
+                    imgui.text_colored(tint(WHITE, 1 if known else 0.6), WINGS[best].split()[0] + "?" * (not known) if likely else "-")
+                elif id in asking:
                     imgui.text(f"dish {asking[id] + 1}")
                 else:
                     imgui.text_colored(tint(WHITE, 0.7), identity.reply or "-")
@@ -1365,20 +1443,26 @@ class Viewer:
         changed, i = imgui.combo("Challenge", list(titles).index(s.title), list(titles))
         if changed:
             new = list(titles.values())[i]
-            s = new if s.intruders or new.intruders else replace(new, placed=s.placed)
+            special = any(c.intruders or c.deliveries for c in (s, new))
+            s = new if special else replace(new, placed=s.placed)
         shares = list(TYPES.values())
+        fixed = ("arrivals", "buildings") if s.deliveries else ()  # a prison is what it is
+        imgui.begin_disabled(s.deliveries > 0)
         changed, i = imgui.combo("Drones", shares.index(s.racing), list(TYPES))
         if changed:
             s = replace(s, racing=shares[i])
+        imgui.end_disabled()
         for name, label, lowest, highest, form in (
             ("drones", "At the start", 1, 20, "%d"), ("arrivals", "Arrive later", 0, 10, "%d"),
             ("buildings", "Buildings", min(s.intruders, 1), 16, "%d"), ("dishes", "Dishes", 1, 4, "%d"), ("wind", "Wind", 0.0, 12.0, "%.0f m/s"),
         ):
             slider = imgui.slider_int if isinstance(lowest, int) else imgui.slider_float
+            imgui.begin_disabled(name in fixed)
             changed, value = slider(label, getattr(s, name), lowest, highest, form, imgui.SliderFlags_.always_clamp)
+            imgui.end_disabled()
             if changed:
                 s = replace(s, **{name: value})
-        imgui.begin_disabled(s.intruders > 0)  # guard mode always places them
+        imgui.begin_disabled(s.intruders + s.deliveries > 0)  # there the places are fixed
         changed, placed = imgui.checkbox("Best dish positions", s.placed)
         imgui.end_disabled()
         if changed:

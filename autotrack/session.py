@@ -14,6 +14,7 @@ from .flight import FlightForces
 from .forecast import FORECAST_SECONDS, FORECAST_STEPS, FlightForecast, Paths
 from .guard import Guard, GuardFlight, GuardView
 from .metrics import Metrics
+from .prison import PrisonFlight, PrisonView, Watch
 from .tracker import Track
 
 
@@ -50,7 +51,7 @@ class Snapshot:
     held: int  # times a track survived its drone being hidden from every dish
     lost: int  # times it did not
     forces: dict[int, FlightForces]  # simulator data for the chase camera only
-    guard: GuardView | None = None  # only in guard mode
+    guard: GuardView | PrisonView | None = None  # only in guard mode and prison mode
 
 
 class Cover:
@@ -97,6 +98,10 @@ class Session:
         if isinstance(self.sim, GuardFlight):
             self.guard = Guard(self.sim.building, self.sim.reach)
             self.system.director.priority = self.guard.priority
+        self.watch = None
+        if isinstance(self.sim, PrisonFlight):
+            self.watch = Watch(self.sim.obstacles)
+            self.system.director.priority = self.watch.priority
         self.metrics = Metrics(match_distance=30)
         self.cover = Cover()
         self._predictors: dict[Track, FlightForecast] = {}
@@ -106,6 +111,9 @@ class Session:
 
     def add_drone(self, racing: bool | None = None) -> None:
         """A new drone flies in from outside. The tracker is not told."""
+        if isinstance(self.sim, PrisonFlight):
+            self.sim.targets.append(self.sim.newcomer())
+            return
         self.sim.targets.append(
             make_drone(len(self.sim.targets) + 1, self.sim.rng, self.sim.obstacles, arriving=True,
                        start=self.sim.time, challenge=self.challenge, racing=racing))
@@ -158,6 +166,10 @@ class Session:
         matched = self.metrics.add(
             truth, {t.id: t.position for t in tracks},
             {t.id: t.P[:3, :3] for t in tracks})
+        if self.watch:
+            calls = self.watch.assess(time, DT, views, self.sim.patrol)
+            self.sim.judge(calls, {track: drone for drone, track in matched.items()})
+            guard = self.sim.view(self.watch.identities, self.watch.calls)
         places = np.array([d.position for d in self.sim.active]).reshape(-1, 3)
         hidden = ~np.any([dish.line_of_sight(places) for dish in dishes], axis=0)
         self.cover.update(time, {d.id: bool(h) for d, h in zip(self.sim.active, hidden)}, matched)
