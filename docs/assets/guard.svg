@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="300" viewBox="0 0 1080 300" role="img" aria-labelledby="title description">
+  <title id="title">Intruders stopped and friends removed by mistake in 50 cities</title>
+  <desc id="description">Of 300 intruders, questions and flight path together stop 293 and remove 9 friends. Flight path only stops 291 and removes 32 friends. Questions only stop 128 and remove no friend.</desc>
+  <style>
+    text {font-family: 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 16px; fill: #b7c5cb}
+    .head {font-size: 24px; font-weight: 600; fill: #f0f3f5}
+    .name {font-size: 18px; font-weight: 600; fill: #f0f3f5}
+    .value {font-weight: 600; fill: #f0f3f5}
+  </style>
+  <rect width="1080" height="300" rx="14" fill="#0b1013"/>
+  <text x="34" y="46" class="head">Asking and watching work best together</text>
+  <text x="300" y="92">Intruders stopped, of 300</text>
+  <text x="760" y="92">Friends removed by mistake</text>
+  <text x="34" y="135" class="name">Questions and flight path</text>
+  <rect x="300" y="112" width="360" height="34" rx="3" fill="#1b262c"/><rect x="300" y="112" width="351.6" height="34" rx="3" fill="#ff5a4a"/>
+  <text x="674" y="135" class="value">293</text>
+  <rect x="760" y="112" width="58.5" height="34" rx="3" fill="#4a90ff"/>
+  <text x="832" y="135" class="value">9</text>
+  <text x="34" y="191" class="name">Flight path only</text>
+  <rect x="300" y="168" width="360" height="34" rx="3" fill="#1b262c"/><rect x="300" y="168" width="349.2" height="34" rx="3" fill="#ff5a4a"/>
+  <text x="674" y="191" class="value">291</text>
+  <rect x="760" y="168" width="208.0" height="34" rx="3" fill="#4a90ff"/>
+  <text x="982" y="191" class="value">32</text>
+  <text x="34" y="247" class="name">Questions only</text>
+  <rect x="300" y="224" width="360" height="34" rx="3" fill="#1b262c"/><rect x="300" y="224" width="153.6" height="34" rx="3" fill="#ff5a4a"/>
+  <text x="674" y="247" class="value">128</text>
+  <rect x="760" y="224" width="2.0" height="34" rx="0" fill="#4a90ff"/>
+  <text x="776" y="247" class="value">0</text>
+</svg>

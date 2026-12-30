@@ -1,6 +1,6 @@
 # Tracking benchmarks
 
-[Ghostline](../README.md) · [Raw scores](results/director.csv) · [Sweep baseline](results/sweep.csv) · [Planned positions](results/placed.csv) · [Metric definitions](../autotrack/metrics.py)
+[Ghostline](../README.md) · [Raw scores](results/director.csv) · [Sweep baseline](results/sweep.csv) · [Planned positions](results/placed.csv) · [Guard mode](results/guard.csv) · [Metric definitions](../autotrack/metrics.py)
 
 ## What changes when the dishes choose where to look?
 
@@ -92,6 +92,22 @@ In three of the worse city flights, one drone stayed in clear sight for a long t
 
 We also tried to improve where the dishes look. Even dishes that see in all directions at once would only raise coverage from 71% to 78% in the maze and from 89% to 93% in racing. Five other planners and a test that always knew the best of six in advance gained little, so the steering stays as it is.
 
+### Who gets through in guard mode
+
+Six intruders fly at one building in each city, among friendly drones. 10% of the friends have a broken transponder. 55% of the intruders fake one, and it gives a wrong answer 12% of the time. Each question costs one dish one scan.
+
+| What the system may use | Intruders stopped | Got through | Friends removed | Mean warning | Cities without a mistake |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Questions and flight path | 293 / 300 | 7 | 9 | 9.3 s | 37 / 50 |
+| Flight path only | 291 / 300 | 9 | 32 | 3.7 s | 20 / 50 |
+| Questions only | 128 / 300 | 172 | 0 | 14.3 s | 0 / 50 |
+
+"Questions only" also stops steering the dishes towards suspicious drones, and it always needs 96% certainty. The mean warning is the time a stopped intruder would still have needed.
+
+An earlier version always needed 96% certainty. An intruder first seen close to the building could never reach that. On seeds 850–899, which had no part in choosing the new limits, the change cut breaches from 20 to 7 and removed friends from 10 to 8. The price is a shorter mean warning, 9.6 s instead of 14.9 s, because the system now waits longer for proof about distant drones.
+
+The table uses seeds 325–374, which were run once after everything was fixed. The system knows how often transponders fail or lie in this simulation. Real rates would have to be measured first.
+
 ### How to read the scores
 
 - **Coverage** is the fraction of simulated drone observations matched to a confirmed track. At each scan, [the scorer](../autotrack/metrics.py) finds a one-to-one assignment with distances capped at 30 m. It rejects matches at or above that limit. An estimate can count even during an occlusion.
@@ -114,7 +130,10 @@ uv run --locked --python 3.12 python -m autotrack.benchmark city maze fast storm
 uv run --locked --python 3.12 python -m autotrack.benchmark city --seeds 201-224 --jobs 8 --sweep --csv sweep.csv
 uv run --locked --python 3.12 python -m autotrack.benchmark city maze fast storm --seeds 201-224 --jobs 8 --placed --csv placed.csv
 uv run --locked --python 3.12 python -m autotrack.benchmark crossing swarm evasive crowd clutter weak glint misaligned outage --seeds 201-212 --jobs 8 --placed --csv placed-others.csv
+uv run --locked --python 3.12 python -m autotrack.benchmark guard --seeds 325-374 --jobs 8 --csv guard.csv
 ```
+
+The bundled `guard.csv` also holds the runs with `--guard-policy behaviour` and `--guard-policy replies`.
 
 The bundled `placed.csv` holds both runs with planned positions. For the corner dishes in the nine other scenarios, leave out `--placed`.
 
