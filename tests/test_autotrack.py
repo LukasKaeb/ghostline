@@ -526,6 +526,14 @@ def test_placed_dishes_leave_far_less_airspace_unseen():
     assert unseen[False] > 0.33 and unseen[True] < 0.06
 
 
+@pytest.mark.parametrize("buildings", [0, 1, 2])
+def test_placed_dishes_stand_apart_in_an_open_city(buildings):
+    for seed in range(5):
+        sensors = build_city(seed, challenge=replace(CHALLENGES["city"], placed=True, buildings=buildings))[1].sensors
+        places = np.array([dish.position for dish in sensors])
+        assert min(np.linalg.norm(a - b) for i, a in enumerate(places) for b in places[:i]) >= 200
+
+
 def test_placed_dishes_do_not_change_the_flights():
     corners, placed = (build_city(3, challenge=replace(CHALLENGES["fast"], placed=p))[0] for p in (False, True))
     for sim in (corners, placed):
