@@ -101,6 +101,29 @@ This command simulates the flights and refits the weights. It also **overwrites 
 uv run --with torch python scripts/train_returns.py returns
 ```
 
+### Guard a building
+
+```sh
+uv run --locked ghostline guard --seed 805
+```
+
+The outlined building is protected. An intruder that comes within 40 m of it has got through. The dishes always stand at their best positions here.
+
+| Colour | Meaning |
+| --- | --- |
+| Blue circle | Friend |
+| Yellow brackets | Unknown |
+| Red cross | A threat that was just removed |
+| Small red diamond | An intruder in truth. The system does not know this. Turn off **True drones** to hide it. |
+
+Dashes run from a dish to the drone it asks. The answer stands next to the track for two seconds:
+
+- **Valid**: most friends, but also most answers of an impostor.
+- **Wrong**: only an impostor gives this away.
+- **Silent**: a broken transponder, an intruder without one, or a missed question.
+
+The table lists the probability that a drone is hostile and when it could arrive. A track can stay unknown at 95% while it is far away, because there is still time to ask again. Only a drone that a dish sees at that moment can be removed. The list at the top left marks a removed friend as **MISTAKE** and an intruder that got through as **BREACH**.
+
 ## Challenges
 
 Pass a scenario name to `uv run ghostline` or choose one in **Settings**. The tracker uses the same initial configuration across all scenarios.
@@ -117,6 +140,7 @@ Pass a scenario name to `uv run ghostline` or choose one in **Settings**. The tr
 | `misaligned` | Each dish has a fixed pointing error. | The tracker compares observations across dishes to estimate biases. |
 | `outage` | Dishes go silent without notice. | The tracker reduces trust in sensors that miss expected contacts. |
 | `storm` | Crossings, clutter, bias, outliers, missed detections and an outage coincide. | Several failure modes test the same tracker at once. |
+| `guard` | Six intruders head for one building among friendly drones. | The dishes [ask drones to identify themselves](#guard-a-building) and watch where they fly. |
 
 ## Use the tracker in a simulation
 
@@ -162,6 +186,7 @@ See [the 2D setup](../autotrack/demo.py) for a complete example using `TrackingS
 | [System](../autotrack/system.py), [director](../autotrack/director.py) | Scan loop and sensor steering |
 | [Placement](../autotrack/placement.py) | Where the dishes stand |
 | [Returns](../autotrack/returns.py) | Where fast drones turn up again after a gap |
+| [Guard](../autotrack/guard.py) | Transponders, identification, removals and their scores |
 | [Forecast](../autotrack/forecast.py), [session](../autotrack/session.py) | Per-track inference, delayed evaluation and snapshots |
 | [Viewer](../autotrack/viewer.py), [models](../autotrack/models.py) | Cameras, controls and 3D geometry |
 | [Metrics](../autotrack/metrics.py), [benchmark](../autotrack/benchmark.py) | Matching, scoring and reproducible scenario runs |

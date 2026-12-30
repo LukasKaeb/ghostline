@@ -29,7 +29,7 @@ From the overview, press **F** to [see the wind across the city](docs/guide.md#i
 | --- | --- |
 | [![City with track estimates and four live dish cameras](docs/assets/city.png)](docs/assets/city.png) | [![Three contacts visible to the fourth dish, with one track behind a building](docs/assets/dish.png)](docs/assets/dish.png) |
 
-For a headless demo, run `uv run --locked --no-dev python -m autotrack.demo` and open the generated `replay.html` in a browser. The [guide](docs/guide.md) covers all 13 scenarios, controls, training and the original `autotrack` Python API.
+For a headless demo, run `uv run --locked --no-dev python -m autotrack.demo` and open the generated `replay.html` in a browser. The [guide](docs/guide.md) covers all 14 scenarios, controls, training and the original `autotrack` Python API.
 
 ## Does steering help?
 
@@ -74,6 +74,18 @@ Racing gains the least. Its forecasts suffer most from uncertainty about the dro
 ## Is that the same drone?
 
 A racing drone can vanish behind a building and come out somewhere else seconds later. A second small network learned from simulated flights where fast drones turn up again, given their last speed and the buildings around them. The tracker uses it to decide whether a new track continues a lost one. Racing drones now keep their ID after **161 of 218** such gaps, up from 143. Slower drones still rely on the motion model, because the network did not help them.
+
+## Friend or intruder?
+
+In guard mode, six intruders fly at one building while friendly drones cross the same sky. A dish can ask a drone to identify itself, but it misses a scan to do so. The answers are not proof: some friends have a broken transponder, and many intruders fake a valid reply. The system combines the answers with the flight path. Once it calls a drone a threat, that drone is taken out.
+
+![City 805. Friends are blue, unknown drones yellow. Dish 3 has just asked T-112 and got a wrong answer, so the drone was removed two seconds before the building.](docs/assets/guard.png)
+
+How sure it must be depends on the time left. Far from the building it takes 99%. Just before a drone arrives, 73% is enough. In 50 cities that played no part in the tuning, **293 of 300 intruders** were stopped and nine friends were removed by mistake.
+
+![Of 300 intruders, questions and flight path together stopped 293 and removed 9 friends. Flight path only: 291 and 32. Questions only: 128 and 0.](docs/assets/guard.svg)
+
+Try it with `uv run --locked ghostline guard --seed 805`.
 
 ## How it works
 

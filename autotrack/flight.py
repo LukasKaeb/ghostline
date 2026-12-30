@@ -64,6 +64,7 @@ class Drone(Target):
     racing: bool = False  # strong rotors, and it swings round to the next waypoint without stopping
     leader: "Drone | None" = None  # keeps formation with this drone instead of flying its own way
     offset: Callable[[float], np.ndarray] | None = None  # its place relative to the leader, by time
+    route: list[np.ndarray] = field(default_factory=list)  # fixed waypoints, in flight order
 
 
 def rotation_matrix(q: np.ndarray) -> np.ndarray:
@@ -191,7 +192,11 @@ class FlightSimulation(Simulation):
         for step in range(steps):
             now = self.time - dt + step * PHYSICS_DT
             for i, d in enumerate(drones):
-                if d.leader is not None:
+                if d.route:
+                    if len(d.route) > 1 and np.sum((d.route[0] - p[i]) ** 2) < 15**2:
+                        d.route.pop(0)
+                    d.waypoint = d.route[0]
+                elif d.leader is not None:
                     if step % 5 == 0:
                         j = drones.index(d.leader)
                         d.waypoint = self._formation_waypoint(d, p[i], p[j], v[j], now)

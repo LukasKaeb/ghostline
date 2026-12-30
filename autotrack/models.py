@@ -13,7 +13,11 @@ BLACK, WHITE, GREY = "#0b0d0e", "#e9ecea", "#8b9397"
 CONTACT = "#dff140"  # a dish sees it right now, and what is chosen in the window
 HIDDEN = "#ff9f2e"  # behind buildings
 WIND = "#77d6ff"
-DRONE_COLOURS = {False: "#ffffff", True: "#ff2413"}  # camera drones and racing drones
+DRONE_COLOURS = {False: "#ffffff", True: "#ff2413"}  # camera drones and racing drones. In guard mode: friends and intruders
+FRIEND = "#4f93ff"
+# Guard mode: what the system believes about a track. There yellow and red mean nothing else.
+VERDICTS = {"unknown": CONTACT, "friend": FRIEND, "threat": DRONE_COLOURS[True]}
+TRACK_COLOURS = {False: WHITE, True: HIDDEN, **VERDICTS}  # in sight, hidden, or by verdict
 TRAIL_STEPS = 100
 PATH_POSES = 40  # 2 seconds
 
@@ -112,11 +116,8 @@ class Building(gfx.Mesh):
         super().__init__(geometry, self.solid)
         self.local.position = (lo + hi) / 2
         self.cast_shadow = self.receive_shadow = True
-        ends = np.array([(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * (size / 2 + 0.2)
-        edges = [(i, i | bit) for i in range(8) for bit in (1, 2, 4) if not i & bit]
         self.add(gfx.Line(
-            gfx.Geometry(positions=ends[np.array(edges).ravel()].astype(np.float32)),
-            gfx.LineSegmentMaterial(1.2, color=WHITE, **see_through(0.45))))
+            gfx.Geometry(positions=box_edges(size + 0.4)), gfx.LineSegmentMaterial(1.2, color=WHITE, **see_through(0.45))))
 
     @staticmethod
     def _facade() -> np.ndarray:
@@ -125,6 +126,45 @@ class Building(gfx.Mesh):
         image[::16, :, :3] = 112
         image[:, ::64, :3] = 84
         return image
+
+
+def box_edges(size) -> np.ndarray:
+    """Pairs of points: the twelve edges of a box around the origin."""
+    ends = np.array([(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * (np.asarray(size) / 2)
+    edges = [(i, i | bit) for i in range(8) for bit in (1, 2, 4) if not i & bit]
+    return ends[np.array(edges).ravel()].astype(np.float32)
+
+
+class Zone(gfx.Group):
+    """Guard mode: the protected building in a bright outline, and the ground that no intruder may reach."""
+
+    def __init__(self, box: np.ndarray, reach: float):
+        super().__init__()
+        self.box, self.reach = box, reach
+        lo, hi = box
+        size = hi - lo + 1.2
+        shell = gfx.Mesh(gfx.box_geometry(*size), gfx.MeshBasicMaterial(color=WHITE, **see_through(0.16)))
+        outline = gfx.Line(
+            gfx.Geometry(positions=box_edges(size)), gfx.LineSegmentMaterial(2.5, color=WHITE, **see_through(0.95)))
+        shell.local.position = outline.local.position = (lo + hi) / 2
+        # Everything within `reach` of the walls: the footprint with round corners.
+        turn = np.linspace(0, np.pi / 2, 13)
+        corners = ((hi[0], hi[1]), (lo[0], hi[1]), (lo[0], lo[1]), (hi[0], lo[1]))
+        rim = np.concatenate([
+            np.c_[x + reach * np.cos(turn + i * np.pi / 2), y + reach * np.sin(turn + i * np.pi / 2), np.full(len(turn), 1.5)]
+            for i, (x, y) in enumerate(corners)])
+        points = np.float32([((lo + hi) / 2)[:2].tolist() + [1.5], *rim, rim[0]])
+        fan = np.arange(1, len(rim) + 1)
+        self.floor = gfx.Mesh(
+            gfx.Geometry(indices=np.stack([np.zeros_like(fan), fan, fan + 1], axis=1).astype(np.int32), positions=points),
+            gfx.MeshBasicMaterial(color=WHITE, **see_through(0.05)))
+        self.rim = gfx.Line(gfx.Geometry(positions=points[1:]), gfx.LineMaterial(2, color=WHITE, **see_through(0.7)))
+        self.add(shell, outline, self.floor, self.rim)
+
+    def alarm(self, on: bool) -> None:
+        """Red while an intruder has just got through."""
+        self.floor.material.color = self.rim.material.color = DRONE_COLOURS[True] if on else WHITE
+        self.floor.material.opacity = 0.2 if on else 0.05
 
 
 def merge(*parts) -> gfx.Geometry:
@@ -144,24 +184,25 @@ def merge(*parts) -> gfx.Geometry:
            for name, data in (("positions", positions), ("normals", normals), ("colors", colours))})
 
 
-def make_camera_drone() -> tuple[gfx.Geometry, gfx.Geometry]:
+def make_camera_drone(red: bool = False) -> tuple[gfx.Geometry, gfx.Geometry]:
     """White and bulky, with landing legs and a camera below. The body, and the four spinning rotors as discs."""
+    shell, disc = (DRONE_COLOURS[True],) * 2 if red else ("#f1f3f2", "#dfe3e2")
     arm, rotor = gfx.box_geometry(20, 1.1, 1), gfx.cylinder_geometry(4.4, 4.4, 0.3, radial_segments=24)
     leg, skid = gfx.box_geometry(0.7, 0.7, 5), gfx.box_geometry(9, 0.8, 0.7)
     quarter = np.pi / 4
     body = merge(
-        (gfx.box_geometry(9, 6, 3), (0, 0, 0), 0, "#f1f3f2"),
+        (gfx.box_geometry(9, 6, 3), (0, 0, 0), 0, shell),
         (gfx.sphere_geometry(1.9, 12, 8), (4, 0, -2.8), 0, "#20262e"),
         (arm, (0, 0, 0), quarter, "#b9bfc1"), (arm, (0, 0, 0), -quarter, "#b9bfc1"),
         *((leg, (0, y, -3.5), 0, "#b9bfc1") for y in (-4, 4)), *((skid, (0, y, -6), 0, "#b9bfc1") for y in (-4, 4)))
     rotors = merge(*(
-        (rotor, (10 * np.cos(a), 10 * np.sin(a), 1.4), 0, "#dfe3e2") for a in quarter * np.array([1, 3, 5, 7])))
+        (rotor, (10 * np.cos(a), 10 * np.sin(a), 1.4), 0, disc) for a in quarter * np.array([1, 3, 5, 7])))
     return body, rotors
 
 
-def make_racing_drone() -> tuple[gfx.Geometry, gfx.Geometry]:
+def make_racing_drone(red: bool = True) -> tuple[gfx.Geometry, gfx.Geometry]:
     """A slim arrow in glowing red on a black frame, with small rotors."""
-    red = DRONE_COLOURS[True]
+    red = DRONE_COLOURS[True] if red else "#f1f3f2"
     nose = gfx.cone_geometry(2.6, 9, radial_segments=4)
     points, normals = nose.positions.data, nose.normals.data
     ahead = np.array([[0, 0, -0.5], [0, 1, 0], [1, 0, 0]], np.float32)  # it points along +x, and is flat
@@ -179,7 +220,8 @@ def make_racing_drone() -> tuple[gfx.Geometry, gfx.Geometry]:
 class Drone(gfx.Group):
     """The true position of a target. Larger than life, so it stays visible across the arena."""
 
-    SHAPES = {False: make_camera_drone(), True: make_racing_drone()}
+    SHAPES = {(racing, red): make(red)
+              for racing, make in ((False, make_camera_drone), (True, make_racing_drone)) for red in (False, True)}
     SHELLS = {
         False: gfx.MeshStandardMaterial(color_mode="vertex", roughness=0.5),
         True: gfx.MeshBasicMaterial(color_mode="vertex")}  # glows, so shade does not hide the colour
@@ -187,12 +229,20 @@ class Drone(gfx.Group):
 
     def __init__(self, racing: bool = False):
         super().__init__()
-        self.racing = racing
-        body, rotors = self.SHAPES[racing]
+        self.racing = self.red = racing
+        body, rotors = self.SHAPES[racing, racing]
         self.add(gfx.Mesh(body, self.SHELLS[racing]), gfx.Mesh(rotors, self.DISC))
         for part in self.children:
             part.cast_shadow = True
         self.path: deque = deque(maxlen=PATH_POSES)  # where it was, up to the last whole step
+
+    def paint(self, red: bool) -> None:
+        """Racing drones are red. In guard mode the intruders are, whatever their type."""
+        if red != self.red:
+            self.red = red
+            shell, discs = self.children
+            shell.geometry, discs.geometry = self.SHAPES[self.racing, red]
+            shell.material = self.SHELLS[red]
 
 
 class WindStreaks(gfx.Line):
@@ -284,22 +334,23 @@ class Station(gfx.Group):
 class TrackMarker(gfx.Group):
     """The tracker's estimate: a 3-sigma ellipsoid and the path so far.
 
-    White while a dish can see the drone, orange while buildings hide it from every dish. The
-    ellipsoid shows through buildings.
+    White while a dish can see the drone, orange while buildings hide it from every dish. In guard
+    mode the colour is the verdict. The ellipsoid shows through buildings.
     """
 
     SPHERE = gfx.sphere_geometry(1, 16, 10)
     MATERIALS = {
-        hidden: (
+        look: (
             gfx.MeshBasicMaterial(color=colour, **see_through(opacity, depth_test=False)),
             gfx.MeshBasicMaterial(color=colour, wireframe=True, **see_through(2 * opacity, depth_test=False)),
         )
-        for hidden, colour, opacity in ((False, WHITE, 0.08), (True, HIDDEN, 0.06))
+        for look, colour, opacity in (
+            (False, WHITE, 0.08), (True, HIDDEN, 0.06), *((verdict, colour, 0.04) for verdict, colour in VERDICTS.items()))
     }
 
     def __init__(self):
         super().__init__()
-        self.path: deque = deque(maxlen=TRAIL_STEPS)  # (position, hidden)
+        self.path: deque = deque(maxlen=TRAIL_STEPS)  # (position, look)
         self.meshes = [gfx.Mesh(self.SPHERE, material) for material in self.MATERIALS[False]]
         self.ellipsoid = gfx.Group()
         self.ellipsoid.add(*self.meshes)
@@ -309,20 +360,21 @@ class TrackMarker(gfx.Group):
             gfx.LineMaterial(1.5, color_mode="vertex", **see_through(1)))
         self.add(self.ellipsoid, self.trail)
 
-    def place(self, position, cov, hidden: bool) -> None:
+    def place(self, position, cov, look: bool | str) -> None:
+        """`look` is whether the track is hidden, or its verdict in guard mode."""
         # {x : x' P^-1 x = 9} is the unit sphere multiplied by 3 times the Cholesky factor of P.
         matrix = np.eye(4)
         matrix[:3, :3] = 3 * np.linalg.cholesky(cov)
         matrix[:3, 3] = position
         self.ellipsoid.local.matrix = matrix
-        for mesh, material in zip(self.meshes, self.MATERIALS[hidden]):
+        for mesh, material in zip(self.meshes, self.MATERIALS[look]):
             mesh.material = material
 
         n = TRAIL_STEPS + 1
-        steps = [*self.path, (position, hidden)]
+        steps = [*self.path, (position, look)]
         points, colours = np.full((n, 3), np.nan, np.float32), np.zeros((n, 4), np.float32)
         points[-len(steps):] = [p for p, _ in steps]
-        colours[-len(steps):] = [gfx.Color(HIDDEN if h else WHITE).rgba for _, h in steps]
+        colours[-len(steps):] = [gfx.Color(TRACK_COLOURS[look]).rgba for _, look in steps]
         colours[:, 3] = np.linspace(0, 0.75, n) ** 1.5
         self.trail.geometry.positions.set_data(points)
         self.trail.geometry.colors.set_data(colours)

@@ -23,9 +23,10 @@ from wgpu.utils.imgui import ImguiRenderer
 from .city import CHALLENGES, DT, HEIGHT, SIZE, Challenge, build_city
 from .flight import MAX_ROTOR_THRUST, RACING_THRUST, WEIGHT, FlightForces
 from .forecast import Paths
+from .guard import Identity
 from .models import (
-    BLACK, CONTACT, DRONE_COLOURS, GREY, HIDDEN, WHITE, WIND, Building, Drone, Station, TrackMarker, WindStreaks,
-    make_land, make_streets, see_through)
+    BLACK, CONTACT, DRONE_COLOURS, FRIEND, GREY, HIDDEN, VERDICTS, WHITE, WIND, Building, Drone, Station, TrackMarker,
+    WindStreaks, Zone, make_land, make_streets, see_through)
 from .session import FORECAST_SECONDS, RemoteSession, Snapshot, TrackView
 
 CENTRE = np.array([SIZE / 2, SIZE / 2, HEIGHT * 0.25])
@@ -41,6 +42,14 @@ THRUST_COLOUR, DRAG_COLOUR, WEIGHT_COLOUR = "#53e6bb", "#ffae58", "#bfafff"
 FORCE_COLOURS = (THRUST_COLOUR, DRAG_COLOUR, WEIGHT_COLOUR)
 BEAM_FADE = 0.75  # simulated seconds after the last contact
 TYPES = {"Camera drones": 0.0, "Racing drones": 1.0, "Both": 0.5}  # share of racing drones
+ACCENTS = (imgui.Col_.check_mark, imgui.Col_.slider_grab, imgui.Col_.slider_grab_active, imgui.Col_.tab_selected_overline)
+# Guard mode
+THREAT = VERDICTS["threat"]
+UNDECIDED = Identity("unknown", np.nan, np.nan, np.inf)  # a track that has no identity yet
+EFFECT = 2.0  # simulated seconds that a removal, a breach or an answer stays in the picture
+EVENTS = 5  # lines in the event list
+EVENT_SIZE = (430, 26)  # of one line
+ASK_DASH = 36.0  # metres from one dash of a question to the next
 
 
 @dataclass
@@ -51,6 +60,8 @@ class _DishFrame:
     rim: np.ndarray
     tracks: dict[int, tuple[TrackView, np.ndarray]]
     lines: dict[int, tuple[np.ndarray, str, float]]  # endpoint, colour, opacity
+    asked: int | None = None  # guard mode: the track that this dish asks instead of scanning
+    asked_at: np.ndarray | None = None
 
     def contact_colour(self, id: int) -> str:
         line = self.lines.get(id)
@@ -89,6 +100,39 @@ def draw_brackets(paint, x: float, y: float, r: float, colour: int, thickness: f
             corner = (x + i * r, y + j * r)
             paint.add_line(corner, (x + i * r * 0.45, corner[1]), colour, thickness)
             paint.add_line(corner, (corner[0], y + j * r * 0.45), colour, thickness)
+
+
+def draw_mark(paint, x: float, y: float, r: float, verdict: str, colour: int, thickness: float = 1.5) -> None:
+    """Brackets for a track, a circle for a friend, a diamond for a threat. The shape says it without the colour."""
+    if verdict == "friend":
+        paint.add_circle((x, y), 0.9 * r, colour, thickness=thickness)
+    elif verdict == "threat":
+        paint.add_quad((x, y - 1.2 * r), (x + 1.2 * r, y), (x, y + 1.2 * r), (x - 1.2 * r, y), colour, thickness + 0.7)
+    else:
+        draw_brackets(paint, x, y, r, colour, thickness)
+
+
+def draw_dashes(paint, start, end, colour: int, thickness: float, phase: float = 0, period: float = 14) -> None:
+    """A dashed line. The dashes run towards `end` as `phase` grows."""
+    start, way = np.asarray(start), np.asarray(end) - start
+    length = np.linalg.norm(way)
+    for at in np.arange(phase % period - period, length, period):
+        a, b = np.clip((at, at + period / 2), 0, length) / max(length, 1e-9)
+        if b > a:
+            paint.add_line(tuple(start + a * way), tuple(start + b * way), colour, thickness)
+
+
+def describe(identity: Identity, short: bool = False) -> str:
+    """The verdict in words. An open case adds how likely it is hostile and when it could arrive.
+
+    The short form leaves out what the shape of the mark already says.
+    """
+    parts = [identity.verdict.upper()] * (not short or identity.verdict == "threat")
+    if identity.verdict == "unknown" and np.isfinite(identity.hostile):
+        parts.append(f"{identity.hostile:.0%}")
+    if identity.verdict != "friend" and np.isfinite(identity.arrival):
+        parts.append(f"{identity.arrival:.0f} S")
+    return (" · " if short else " ").join(parts)
 
 
 def draw_force(paint, origin: np.ndarray, vector: np.ndarray, colour: str) -> None:
@@ -133,6 +177,7 @@ class Viewer:
         self.orbit_damping = self.controller.damping
         self.gui = ImguiRenderer(self.renderer.device, canvas)
         self.picture_refs: list = []
+        self.old_pictures: list = []  # of the simulation before a restart
         self._begin(self.session.step().result())
         self.gui.set_gui(self._draw_gui)
         self._style_gui()
@@ -158,8 +203,7 @@ class Viewer:
         for camera in (*self.dish_cameras, self.pov_camera):
             camera.world.reference_up = (0, 0, 1)
         # The small dish pictures. Drawing the scene is the expensive part, so each frame renews only one.
-        for picture in self.picture_refs:
-            self.gui.backend.unregister_texture(picture)
+        self.old_pictures += self.picture_refs  # a restart comes from the panel, while this frame still draws them
         self.pictures = [gfx.Texture(dim=2, size=(*DISH_PIXELS, 1), format="rgba8unorm") for _ in self.dishes]
         # Textures are written in linear colour, but the panel expects display colour.
         self.dish_renderers = [gfx.WgpuRenderer(picture, gamma_correction=1 / 2.2) for picture in self.pictures]
@@ -193,14 +237,75 @@ class Viewer:
                 drone.path.extend(self.before.drones[id][0])
         for id, track in self.before.tracks.items():
             if id in self.markers:
-                self.markers[id].path.append((track.position, self._hidden(track)))
+                self.markers[id].path.append((track.position, self._look_of(id, track)))
         self.recent.append(self.before.detections)
         if self.follow is not None and self.follow not in self.after.tracks:
             self.follow = None
+            if self.after.guard is not None:  # removed at close range, so nothing would be left to see here
+                self.goal_distance = float(np.linalg.norm(OVERVIEW))
+        if self.after.guard is not None:
+            self.answers.update({id: (self.after.time, dish, self._identity(id).reply)
+                                 for dish, id in self.after.guard.asking.items()})
 
     def _hidden(self, track: TrackView) -> bool:
         """No dish sees it, and buildings are the reason."""
         return track.unseen > 0 and len(track.blocked_for) == len(self.dishes)
+
+    # Guard mode
+
+    @property
+    def now(self) -> float:
+        """The simulated time on screen."""
+        return self.before.time + self.blend * (self.after.time - self.before.time)
+
+    @property
+    def accent(self) -> str:
+        """Marks what is chosen in the window. In guard mode yellow is a verdict, so white does that."""
+        return CONTACT if self.after.guard is None else WHITE
+
+    def _identity(self, id: int) -> Identity | None:
+        """What guard mode believes about a track. None in any other mode."""
+        guard = self.after.guard
+        return None if guard is None else guard.identities.get(id, UNDECIDED)
+
+    def _look_of(self, id: int, track: TrackView) -> bool | str:
+        """What colours the marker of a track: its verdict, or outside guard mode whether it is hidden."""
+        identity = self._identity(id)
+        return identity.verdict if identity else self._hidden(track)
+
+    def _asker(self, id: int) -> int | None:
+        """The dish that asked this track a moment ago, so that the answer can be read."""
+        time, dish, _ = self.answers.get(id, (-np.inf, None, None))
+        return dish if self.now - time < EFFECT else None
+
+    def _events(self) -> list[tuple]:
+        """Removals and breaches, the latest first: time, name, colour, what went wrong if anything, what happened, where."""
+        guard = self.after.guard
+        roof = np.array([*guard.building.mean(axis=0)[:2], guard.building[1, 2]])
+        events = [(time, f"DRONE {drone}", THREAT, "BREACH", "an intruder got through", roof)
+                  for time, drone in guard.breaches]
+        for r in guard.removals:
+            if r.friend:
+                colour, wrong, text = FRIEND, "MISTAKE", "a friend was removed"
+            elif r.drone is None:
+                colour, wrong, text = WHITE, "MISTAKE", "nothing was there"
+            else:
+                warning = f", {r.warning:.0f} s before the building" if np.isfinite(r.warning) else ""
+                colour, wrong, text = THREAT, None, f"threat removed{warning}"
+            events.append((r.time, f"T-{r.track:03}", colour, wrong, text, r.position))
+        return sorted(events, key=lambda event: -event[0])
+
+    def _update_guard(self) -> None:
+        """The protected building and the zone around it."""
+        guard, zone = self.after.guard, self.zone
+        if zone is not None and not (guard and np.array_equal(guard.building, zone.box) and guard.reach == zone.reach):
+            self.scene.remove(zone)
+            self.zone = None
+        if guard is not None:
+            if self.zone is None:
+                self.zone = Zone(guard.building, guard.reach)
+                self.scene.add(self.zone)
+            self.zone.alarm(any(0 <= self.now - time + DT < 2 * EFFECT for time, _ in guard.breaches))
 
     # Scene
 
@@ -236,7 +341,10 @@ class Viewer:
         self.glow = gfx.Line(nothing, gfx.LineSegmentMaterial(7, color_mode="vertex", **see_through(0.18)))
         self.streaks = gfx.Line(nothing, gfx.LineMaterial(4, color_mode="vertex", **see_through(1)))
         self.streaks.render_order = 1  # over the trails of the tracks
-        scene.add(self.dots, self.glow, self.sight, self.streaks)
+        self.ask = gfx.Line(nothing, gfx.LineSegmentMaterial(3, color_mode="vertex", **see_through(1)))
+        scene.add(self.dots, self.glow, self.sight, self.streaks, self.ask)
+        self.zone: Zone | None = None
+        self.answers: dict[int, tuple[float, int, str | None]] = {}  # by track: when a dish last asked it, which, and the reply
         self.glass = np.zeros(len(self.blocks), bool)
 
     def _sync(self, pool: dict, wanted, make) -> None:
@@ -276,6 +384,7 @@ class Viewer:
 
     def _update_scene(self) -> None:
         a, b, f = self.before, self.after, self.blend
+        guard = b.guard
         self.aims = mix_angle(a.aims, b.aims, f)
         for station, aim in zip(self.stations, self.aims):
             station.aim(*aim)
@@ -284,16 +393,16 @@ class Viewer:
         for id, drone in self.drones.items():
             drone.local.position, drone.local.rotation = self._drone_pose(id)
             drone.visible = self.show["True drones"]
+            drone.paint(drone.racing if guard is None else id in guard.intruders)
         self._update_streaks()
 
         self._sync(self.markers, b.tracks, lambda id: TrackMarker())
         for id, marker in self.markers.items():
             track = b.tracks[id]
-            hidden = self._hidden(track)
             cov = track.cov
             if id in a.tracks:
                 cov = a.tracks[id].cov * (1 - f) + cov * f
-            marker.place(self._track_position(id), cov, hidden)
+            marker.place(self._track_position(id), cov, self._look_of(id, track))
             marker.ellipsoid.visible = self.show["Uncertainty"]
             marker.trail.visible = self.show["Trails"]
             marker.meshes[0].visible = self.chase is None  # from nearby, only the grid, or it would colour the whole view
@@ -306,6 +415,7 @@ class Viewer:
         colours[1:, 3] = np.clip(1 - ages / DETECTION_STEPS, 0, 1)
         self.dots.geometry = gfx.Geometry(positions=points, colors=colours)
         self._update_sight_lines()
+        self._update_guard()
 
         # Buildings between the camera and the drone that it stays with turn to glass.
         self.glass = np.zeros(len(self.blocks), bool)
@@ -319,7 +429,7 @@ class Viewer:
         for id, drone in self.drones.items():
             flown = self.after.drones[id][0]
             line = np.array([*drone.path, *flown[: int(self.blend * len(flown))], drone.local.position])
-            rgba = np.tile((*gfx.Color(DRONE_COLOURS[drone.racing]).rgb, 0.0), (len(line), 1))
+            rgba = np.tile((*gfx.Color(DRONE_COLOURS[drone.red]).rgb, 0.0), (len(line), 1))
             rgba[:, 3] = np.linspace(0, 0.9 if drone.racing else 0.5, len(line)) ** 1.5
             points += [line, np.full((1, 3), np.nan)]  # the gap to the next one
             colours += [rgba, np.zeros((1, 4))]
@@ -327,7 +437,12 @@ class Viewer:
             positions=np.concatenate(points).astype(np.float32), colors=np.concatenate(colours).astype(np.float32))
 
     def _update_sight_lines(self) -> None:
-        """Join current contacts in yellow. Obstructed lines end at the first wall in orange."""
+        """Join current contacts in yellow. Obstructed lines end at the first wall in orange.
+
+        In guard mode these colours are verdicts, so the lines are white and grey there.
+        """
+        guard = self.after.guard
+        seen, walled = (CONTACT, HIDDEN) if guard is None else (WHITE, GREY)
         points, colours = [np.full((2, 3), np.nan)], [np.zeros((2, 4))]
         tracks = {id: (track, self._track_position(id)) for id, track in self.after.tracks.items()}
         self.dish_frames = [
@@ -350,7 +465,7 @@ class Viewer:
                 hit = self.buildings.first_hit(dish.position, position[None])[0]
                 blocked = np.isfinite(hit)
                 tip = dish.position + (position - dish.position) * hit if blocked else position
-                colour = HIDDEN if blocked else CONTACT
+                colour = walled if blocked else seen
                 # The overview also explains hidden tracks that this dish never saw.
                 if alpha:
                     live = track.contact_age[i] == 0
@@ -360,10 +475,27 @@ class Viewer:
                 elif not alpha:
                     continue
                 points.append(np.array([dish.position, tip]))
-                colours.append(np.tile((*gfx.Color(colour).rgb, alpha), (2, 1)))
+                colours.append(np.tile((*gfx.Color(colour).rgb, alpha * (1 if guard is None else 0.6)), (2, 1)))
         self.sight.geometry = gfx.Geometry(
             positions=np.concatenate(points).astype(np.float32), colors=np.concatenate(colours).astype(np.float32))
         self.glow.geometry = self.sight.geometry
+
+        # A dish that asks a track: dashes that run from the dish to it, in the colour of its verdict.
+        points, colours = [np.full((2, 3), np.nan)], [np.zeros((2, 4))]
+        # The answer can get the track removed in the same step. Then the dashes run to where it was.
+        places = {r.track: r.position for r in guard.removals if r.time == self.after.time} if guard else {}
+        places.update({id: position for id, (_, position) in tracks.items()})
+        for i, id in guard.asking.items() if guard else ():
+            if id in places and i < len(self.dishes):
+                self.dish_frames[i].asked, self.dish_frames[i].asked_at = id, places[id]
+                start, way = self.dishes[i].position, places[id] - self.dishes[i].position
+                length = np.linalg.norm(way)
+                at = np.arange((150 * self.now) % ASK_DASH - ASK_DASH, length, ASK_DASH)
+                ends = np.stack([at, at + ASK_DASH / 2], axis=1).clip(0, length).reshape(-1, 1) / length
+                points.append(start + ends * way)
+                colours.append(np.tile(gfx.Color(VERDICTS[self._identity(id).verdict]).rgba, (len(ends), 1)))
+        self.ask.geometry = gfx.Geometry(
+            positions=np.concatenate(points).astype(np.float32), colors=np.concatenate(colours).astype(np.float32))
 
     # Cameras
 
@@ -460,6 +592,8 @@ class Viewer:
         return [(width - MARGIN - w, BAR + MARGIN + i * (h + gap), w, h) for i in range(n)]
 
     def _render(self) -> None:
+        while self.old_pictures:
+            self.gui.backend.unregister_texture(self.old_pictures.pop())
         self._set_dish_mode(True)
         if self.show["Dish cameras"]:
             for i in range(len(self.dishes)) if not self.picture_refs else [self.next_picture]:
@@ -490,13 +624,14 @@ class Viewer:
         self.streaks.visible = self.show["True drones"] and (on or tracking or self.chase is None)
         self.wind.visible = not on and self.show["Physics"] and self.chase is None and self.wind.speed > 0
         if self.wind.visible:
-            self.wind.update(self.before.time + self.blend * (self.after.time - self.before.time))
+            self.wind.update(self.now)
         for station in self.stations:
             station.beam.visible = self.show["Beams"] and tracking
         for marker in self.markers.values():
             marker.visible = tracking
         self.sight.visible = self.show["Sight lines"] and tracking
         self.glow.visible = self.sight.visible and self.show["Predictions"]
+        self.ask.visible = tracking
         for drone in self.drones.values():
             drone.local.scale = (1, 1, 1)
         for block, glass in zip(self.blocks, self.glass):
@@ -548,7 +683,7 @@ class Viewer:
             (WHITE, 0.05, (c.frame_bg, c.button, c.tab, c.table_row_bg_alt, c.table_header_bg)),
             (WHITE, 0.14, (c.frame_bg_hovered, c.frame_bg_active, c.button_hovered, c.tab_hovered, c.header_hovered)),
             (WHITE, 0.25, (c.button_active, c.header_active, c.header, c.tab_selected, c.checkbox_selected_bg)),
-            (CONTACT, 1, (c.check_mark, c.slider_grab, c.slider_grab_active, c.tab_selected_overline)),
+            (CONTACT, 1, ACCENTS),
             (BLACK, 0, (c.table_row_bg, c.scrollbar_bg)),
         ):
             for name in names:
@@ -566,6 +701,9 @@ class Viewer:
     def _draw_gui(self) -> None:
         imgui.push_font(self.regular, 14)
         width, height = self.canvas.get_logical_size()
+        guard = self.after.guard is not None
+        for name in ACCENTS if guard else ():
+            imgui.push_style_color(name, tint(self.accent))
         if self.show["Physics"]:
             self._draw_physics(width, height)
         elif self.pov is None:
@@ -578,8 +716,11 @@ class Viewer:
         for i, rect in enumerate(self._thumbnails()):
             self._draw_dish_display(i, rect, large=False)
             self._thumbnail_button(i, rect)
+        if guard:
+            self._draw_events()
         self._draw_bar(width)
         self._draw_panel(height)
+        imgui.pop_style_color(len(ACCENTS) * guard)
         imgui.pop_font()
 
     def _draw_predictions(self, camera, rect) -> None:
@@ -654,6 +795,10 @@ class Viewer:
             if not front:
                 continue
             hidden, chosen = self._hidden(track), id == self.follow
+            identity = self._identity(id)
+            if identity:
+                self._draw_identity(paint, x, y, id, identity, f"HIDDEN {track.unseen:.0f} S" if hidden else "", chosen)
+                continue
             colour = HIDDEN if hidden else CONTACT if chosen else WHITE
             draw_brackets(paint, x, y, 13, ink(colour), 2 if chosen else 1.3)
             self._write(paint, x + 20, y - 15, f"T-{id:03}", 14, ink(colour), bold=True)
@@ -662,6 +807,78 @@ class Viewer:
             elif self.show["Speeds"]:
                 speed = 5 * round(3.6 * np.linalg.norm(track.velocity) / 5)
                 self._write(paint, x + 20, y + 1, f"{speed} KM/H", 12, ink(WHITE, 0.7))
+        if self.after.guard is not None:
+            self._draw_guard(paint, self.camera, rect)
+
+    def _draw_identity(self, paint, x, y, id: int, identity: Identity, hidden: str, chosen: bool) -> None:
+        """Guard mode: a track in the colour and shape of its verdict. Friends stay in the background."""
+        colour, calm = VERDICTS[identity.verdict], 0.75 if identity.verdict == "friend" and not chosen else 1
+        draw_mark(paint, x, y, 13, identity.verdict, ink(colour, calm * (0.5 if hidden else 1)), 2.4 if chosen else 1.3)
+        self._write(paint, x + 20, y - 15, f"T-{id:03}", 14, ink(colour, calm), bold=True)
+        dish = self._asker(id)
+        if dish is not None:  # the answer stays readable for a moment
+            self._write(paint, x + 20, y + 1, f"DISH {dish + 1}: {(identity.reply or 'asks').upper()}", 12)
+        else:
+            self._write(paint, x + 20, y + 1, hidden or describe(identity, short=True), 12, ink(colour, 0.8 * calm))
+
+    def _draw_guard(self, paint, camera, rect, large: bool = True) -> None:
+        """Guard mode, over any picture: who really is an intruder, and what was just removed or got through."""
+        guard, size = self.after.guard, 1 if large else 0.4
+        if self.show["True drones"]:
+            for id in guard.intruders & self.drones.keys():
+                [(x, y)], [front] = project(camera, rect, self.drones[id].local.position)
+                if front:
+                    draw_mark(paint, x, y, 7 if large else 3, "threat", ink(THREAT), 0.8)
+        labels = []  # where the events of this picture are written, so that two at one place do not overlap
+        for time, name, colour, wrong, text, position in self._events():
+            # The snapshot that brings an event is on screen from one step earlier. What went wrong stays for longer.
+            age = (self.now - time + DT) / (2 if wrong else 1)
+            if not 0 <= age < EFFECT:
+                continue
+            [(x, y)], [front] = project(camera, rect, position)
+            if not front:
+                continue
+            fade = 1 - age / EFFECT
+            paint.add_circle((x, y), size * (12 + 60 * age), ink(colour, max(0, 1 - age)), thickness=2)
+            for d in (-1, 1):
+                paint.add_line((x - 9 * size, y - 9 * size * d), (x + 9 * size, y + 9 * size * d), ink(colour, fade), 3 * size)
+            if large:
+                while any(abs(x - tx) < 300 and abs(y - ty) < 26 for tx, ty in labels):
+                    y += 26
+                labels.append((x, y))
+                text, id = text.split(",")[0], int(name[2:]) if name.startswith("T-") else None
+                if self._asker(id) is not None:  # what the verdict followed from
+                    _, dish, reply = self.answers[id]
+                    text += f" - dish {dish + 1}: {reply or 'asks'}"
+                event = (x + 24, y - 9, name, colour, wrong, text)
+                end = self._draw_event(paint, *event, alpha=0)  # only to find out how wide it is
+                paint.add_rect_filled((x + 16, y - 13), (end + 8, y + 13), ink(BLACK, 0.85 * fade))
+                self._draw_event(paint, *event, fade)
+
+    def _draw_event(self, paint, x, y, name, colour, wrong, text, alpha: float = 1.0) -> float:
+        """One removal or breach in words. What went wrong stands on a filled label. Returns where it ends."""
+        x = self._write(paint, x, y, name, 13, ink(colour, alpha), bold=True) + 8
+        if wrong:
+            end = self._write(paint, x + 5, y + 1, wrong, 11, ink(BLACK, 0), bold=True) + 5
+            paint.add_rect_filled((x, y - 1), (end, y + 16), ink(colour, alpha))
+            x = self._write(paint, x + 5, y + 1, wrong, 11, ink(BLACK, alpha), bold=True) + 13
+        return self._write(paint, x, y, text, 13, ink(WHITE, alpha))
+
+    def _events_top(self) -> float:
+        """Below what else stands in the top left corner of the picture."""
+        shown = self.show["Predictions"] and not self.show["Physics"]
+        return BAR + MARGIN + (76 if self.pov is not None and not self.show["Physics"] else 0) + 40 * shown
+
+    def _draw_events(self) -> None:
+        """The last removals and breaches."""
+        paint = imgui.get_background_draw_list()
+        x, y, (w, h) = PANEL + MARGIN, self._events_top(), EVENT_SIZE
+        for time, name, colour, wrong, text, _ in self._events()[:EVENTS]:
+            paint.add_rect_filled((x, y), (x + w, y + h - 2), ink(BLACK, 0.89))
+            paint.add_rect_filled((x, y), (x + 3, y + h - 2), ink(colour))
+            self._write(paint, x + 12, y + 6, f"{int(time) // 60:02}:{time % 60:04.1f}", 12, ink(GREY))
+            self._draw_event(paint, x + 66, y + 5, name, colour, wrong, text)
+            y += h
 
     def _inspect_drone(self, width, height, right, bottom) -> np.ndarray | None:
         """Hover to change subjects. Stay with the same one until it goes out of sight."""
@@ -768,19 +985,22 @@ class Viewer:
         paint.add_triangle_filled((x, y - 6), (x - 4, y + 4), (x + 4, y + 4), ink(WHITE))
 
     def _draw_flight(self, width: float, height: float) -> None:
-        """How the drone flies that the camera stays with."""
+        """How the drone flies that the camera stays with. In guard mode also what the system believes about it."""
+        guard, identity = self.after.guard, None
         if self.chase in self.after.drones:
             flown = self.after.drones[self.chase][0]
             velocity, position = (flown[-1] - flown[0]) / (DT * (len(flown) - 1) / len(flown)), flown[-1]
             racing = self.chase in self.after.racing
-            name, colour = f"{'RACING' if racing else 'CAMERA'} DRONE {self.chase}", DRONE_COLOURS[racing]
+            name = f"{'RACING' if racing else 'CAMERA'} DRONE {self.chase}"
+            colour = DRONE_COLOURS[self.drones[self.chase].red and (guard is None or self.show["True drones"])]
         elif self.follow in self.after.tracks:
-            track = self.after.tracks[self.follow]
-            velocity, position, name, colour = track.velocity, track.position, f"TRACK T-{self.follow:03}", CONTACT
+            track, identity = self.after.tracks[self.follow], self._identity(self.follow)
+            velocity, position, name = track.velocity, track.position, f"TRACK T-{self.follow:03}"
+            colour = VERDICTS[identity.verdict] if identity else CONTACT
         else:
             return
         paint = imgui.get_background_draw_list()
-        w, h = 470, 58
+        w, h = 650 if identity else 470, 58
         x, y = PANEL + (width - PANEL) / 2 - w / 2, height - MARGIN - h
         if self.show["Dish cameras"]:
             x -= self._thumbnails()[0][2] / 2
@@ -789,31 +1009,63 @@ class Viewer:
         paint.add_rect_filled((x, y), (x + 3, y + h), ink(colour))
         heading = np.degrees(np.arctan2(velocity[0], velocity[1])) % 360
         label = "FOLLOWING     [F] PHYSICS" if self.chase is not None and self.show["True drones"] else "FOLLOWING"
-        self._draw_figures(paint, x + 18, y + 10, (
-            (label, name, 170), ("SPEED KM/H", f"{3.6 * np.linalg.norm(velocity):.0f}", 95),
-            ("ALTITUDE M", f"{position[2]:.0f}", 95), ("HEADING", f"{heading:03.0f}", 80)))
+        figures = [(label, name, 170), ("SPEED KM/H", f"{3.6 * np.linalg.norm(velocity):.0f}", 95),
+                   ("ALTITUDE M", f"{position[2]:.0f}", 95), ("HEADING", f"{heading:03.0f}", 80)]
+        if identity:
+            asked = f"{identity.asked} x" + (f" {identity.reply.upper()}" if identity.reply else "")
+            figures[2:] = [
+                ("VERDICT", identity.verdict.upper(), 110, colour),
+                ("HOSTILE", f"{identity.hostile:.0%}" if np.isfinite(identity.hostile) else "-", 80),
+                ("ARRIVES", f"{identity.arrival:.0f} S" if np.isfinite(identity.arrival) else "-", 80), ("ASKED", asked, 0)]
+        elif guard is not None and self.show["True drones"]:  # the truth, like the drone itself
+            figures[3] = ("IN TRUTH", "INTRUDER" if self.chase in guard.intruders else "FRIENDLY", 0)
+        self._draw_figures(paint, x + 18, y + 10, figures)
 
     def _draw_figures(self, paint, x: float, y: float, figures) -> None:
-        """A row of (heading, value, width)."""
-        for heading, value, width in figures:
+        """A row of (heading, value, width) or (heading, value, width, colour)."""
+        for heading, value, width, *colour in figures:
             self._write(paint, x, y, heading, 11, ink(GREY))
-            self._write(paint, x, y + 14, value, 18, bold=True)
+            self._write(paint, x, y + 14, value, 18, ink(*colour) if colour else None, bold=True)
             x += width
 
     def _draw_bar(self, width: float) -> None:
         paint, s, scores = imgui.get_foreground_draw_list(), self.after, self.after.scores
         paint.add_rect_filled((0, 0), (width, BAR), ink(BLACK))
         paint.add_line((0, BAR), (width, BAR), ink(WHITE, 0.14))
-        colour = ink(HIDDEN if self.paused else CONTACT)
+        if s.guard is None:
+            colour = ink(HIDDEN if self.paused else CONTACT)
+        else:
+            colour = ink(GREY if self.paused else WHITE)
         draw_brackets(paint, 26, 26, 10, colour, 2)
         paint.add_circle_filled((26, 26), 3, colour)
         self._write(paint, 48, 15, "GHOSTLINE", 20, bold=True)
-        self._draw_figures(paint, PANEL + 16, 9, (
+        figures = [
             ("TIME", f"{int(s.time) // 60:02}:{s.time % 60:04.1f}", 95),
             ("TRACKS / DRONES", f"{len(s.tracks)} / {len(s.drones)}", 125),
             ("HIDDEN NOW", str(s.hidden), 95), ("KEPT / LOST", f"{s.held} / {s.lost}", 100),
             ("ERROR M", f"{scores['rmse']:.1f}" if np.isfinite(scores["rmse"]) else "-", 80),
-            ("ID SWITCHES", str(scores["id_switches"]), 110), ("CHALLENGE", self.running[1].title.upper(), 0)))
+            ("ID SWITCHES", str(scores["id_switches"]), 110), ("CHALLENGE", self.running[1].title.upper(), 0)]
+        if s.guard is not None:  # how the guard does matters more here than how the tracker does
+            figures[2:-1] = self._guard_scores(width >= 1600)
+        self._draw_figures(paint, PANEL + 16, 9, figures)
+
+    def _guard_scores(self, wide: bool) -> list[tuple]:
+        """The score line of guard mode. A score that is missing or not a number shows as a dash."""
+        scores = self.after.guard.scores
+
+        def score(name: str, form: str = "{:.0f}") -> str:
+            value = scores.get(name, np.nan)
+            return form.format(value) if np.isfinite(value) else "-"
+
+        def alert(colour: str, *names: str) -> tuple:
+            return (colour,) if any(np.nan_to_num(scores.get(name, 0)) > 0 for name in names) else ()
+
+        figures = [
+            ("STOPPED", score("stopped"), 85), ("GOT THROUGH", score("breaches"), 110, *alert(THREAT, "breaches")),
+            ("FRIENDS / EMPTY REMOVED", f"{score('friends_removed')} / {score('empty_removals')}", 175,
+             *alert(FRIEND, "friends_removed")),
+            ("MEAN WARNING", score("warning", "{:.0f} S"), 125)]
+        return figures + [("MEAN DECISION", score("decision", "{:.1f} S"), 125)] * wide
 
     def _thumbnail_button(self, i: int, rect) -> None:
         x, y, w, h = rect
@@ -826,7 +1078,7 @@ class Viewer:
             self._look_through(i)
         active = imgui.is_item_hovered() or i == self.pov
         imgui.get_window_draw_list().add_rect(
-            (x + 1, y + 1), (x + w - 1, y + h - 1), ink(CONTACT) if active else ink(WHITE, 0.2), thickness=1)
+            (x + 1, y + 1), (x + w - 1, y + h - 1), ink(self.accent) if active else ink(WHITE, 0.2), thickness=1)
         imgui.end()
         imgui.pop_style_var()
 
@@ -862,14 +1114,23 @@ class Viewer:
             if large:
                 paint.add_circle(tuple(point), 5, ink(BLACK, alpha), thickness=4)
                 paint.add_circle(tuple(point), 5, ink(colour, alpha), thickness=2)
+        identity = self._identity(frame.asked)
+        if identity and frame.asked_at is not None:  # guard mode: the question that this dish sends, as dashes
+            [point], [front] = project(camera, rect, frame.asked_at)
+            if front:
+                colour = ink(VERDICTS[identity.verdict])
+                draw_dashes(paint, base, point, colour, 3 if large else 1.5, 60 * self.now, 22 if large else 9)
 
     def _draw_contacts(self, paint, rect, contacts) -> None:
         """Keep labels clear of the contacts, including when several drones fly together."""
         _, _, width, height = rect
         right = self._thumbnails()[0][0] if self.show["Dish cameras"] else width
-        w, h = 125, 39
-        occupied = [(x - r, y - r, x + r, y + r) for _, x, y, r, _, _ in contacts]
+        w, h = 125 if self.after.guard is None else 160, 39
+        occupied = [(x - r, y - r, x + r, y + r) for _, x, y, r, _, _, _ in contacts]
         occupied.append((PANEL, BAR, PANEL + 310, BAR + (122 if self.show["Predictions"] else 80)))
+        if self.after.guard is not None:
+            events = min(EVENTS, len(self._events()))
+            occupied.append((PANEL, BAR, PANEL + MARGIN + EVENT_SIZE[0], self._events_top() + events * EVENT_SIZE[1]))
 
         def slots(x, y, r):
             yield np.clip(x - w / 2, PANEL + 5, right - w - 5), y - r - h - 7
@@ -879,7 +1140,7 @@ class Viewer:
                     if offset:
                         yield side, y - h / 2 + offset
 
-        for id, x, y, r, distance, colour in contacts:
+        for id, x, y, r, distance, colour, state in contacts:
             if not (PANEL < x < right and BAR < y < height):
                 continue
             for tx, ty in slots(x, y, r):
@@ -896,7 +1157,7 @@ class Viewer:
             paint.add_rect_filled((tx, ty), (tx + w, ty + h), ink(BLACK, 0.9))
             paint.add_rect_filled((tx, ty), (tx + 2, ty + h), ink(colour))
             self._write(paint, tx + 8, ty + 4, f"T-{id:03}", 14, ink(colour), bold=True)
-            self._write(paint, tx + 55, ty + 6, "BLOCKED" if colour == HIDDEN else "IN CONTACT", 11, ink(colour))
+            self._write(paint, tx + 55, ty + 6, state, 11, ink(colour))
             self._write(paint, tx + 8, ty + 21, f"{distance:.0f} M", 12)
             if self.show["Speeds"]:
                 speed = 3.6 * np.linalg.norm(self.after.tracks[id].velocity)
@@ -919,34 +1180,53 @@ class Viewer:
         if self.show["Sight lines"]:
             self._draw_dish_lines(paint, frame, camera, rect, large)
 
-        seen, labels = [], []
+        guard = self.after.guard
+        seen, labels = [], []  # for guard mode, `seen` also has the colour of each
         pixels = h / (2 * np.tan(np.radians(camera.fov) / 2))  # size of 1 radian, roughly
         for id, (track, position) in frame.tracks.items():
+            if guard is not None and id not in self.after.tracks:
+                continue  # removed since this picture was taken
             [(px, py)], [front] = project(camera, rect, position)
             contact = i in track.seen_by
+            identity = self._identity(id)
             if contact:
-                seen.append(str(id))
                 colour = frame.contact_colour(id)
+                state = "BLOCKED" if colour == HIDDEN else "IN CONTACT"
             elif i in track.blocked_for:
                 colour, note = HIDDEN, "BEHIND BUILDING"
             else:
                 colour, note = GREY, "NOT IN CONTACT"
+            shade = ink(colour)
+            if identity:  # the colour is the verdict, and how bright it is says whether this dish sees the track
+                colour, state = VERDICTS[identity.verdict], describe(identity)
+                shade = ink(colour, 1 if contact or id == frame.asked else 0.55)
+                if self._asker(id) == i:
+                    note = f"ASKED: {(identity.reply or '...').upper()}"
+            if contact:
+                seen.append((str(id), colour))
             if not front:
                 continue
             distance = np.linalg.norm(position - dish.position)
             scale = pixels / distance
             r = max(14 * scale, 6)
-            if i in track.blocked_for:
+            if identity:
+                draw_mark(paint, px, py, r, identity.verdict, shade, 1.5 if large else 1)
+                if i in track.blocked_for:
+                    paint.add_circle((px, py), max(3 * track.sigma * scale, r + 4), ink(GREY, 0.7), thickness=1)
+            elif i in track.blocked_for:
                 paint.add_circle((px, py), max(3 * track.sigma * scale, r), ink(colour, 0.9), thickness=1)
             else:
                 draw_brackets(paint, px, py, r, ink(colour), 1.5 if large else 1)
             if not large:
-                self._write(paint, px + r + 5, py - r - 4, str(id), 11, ink(colour), bold=True)
+                self._write(paint, px + r + 5, py - r - 4, str(id), 11, shade, bold=True)
             elif contact:
-                labels.append((id, px, py, r, distance, colour))
+                labels.append((id, px, py, r, distance, colour, state))
             else:
-                self._write(paint, px + r + 5, py - r - 4, f"T-{id:03}", 14, ink(colour), bold=True)
-                self._write(paint, px + r + 5, py - r + 12, note, 11, ink(colour))
+                self._write(paint, px + r + 5, py - r - 4, f"T-{id:03}", 14, shade, bold=True)
+                self._write(paint, px + r + 5, py - r + 12, note, 11, ink(WHITE, 0.7) if identity else ink(colour))
+        if guard is not None:
+            self._draw_guard(paint, camera, rect, large)
+        asks = f"ASKS {frame.asked}" if frame.asked is not None else ""
 
         azimuth, elevation = frame.aim
         aim = f"AZ {np.degrees(azimuth) % 360:03.0f}  EL {np.degrees(elevation):02.0f}"
@@ -956,11 +1236,18 @@ class Viewer:
             self._write(paint, left, BAR + 12, f"DISH {i + 1}", 26, bold=True)
             self._write(paint, left, BAR + 42, aim, 14, ink(GREY))
             contacts = f"{len(seen)} CONTACT" + ("" if len(seen) == 1 else "S")
-            self._write(paint, left, BAR + 60, contacts, 14, ink(CONTACT if seen else GREY))
+            end = self._write(paint, left, BAR + 60, contacts, 14, ink(self.accent if seen else GREY))
+            self._write(paint, end + 14, BAR + 60, asks, 14, bold=True)
         else:
             paint.add_rect_filled((x, y), (x + w, y + 20), ink(BLACK, 0.8))
             end = self._write(paint, x + 8, y + 4, f"DISH {i + 1}", 12, bold=True)
-            self._write(paint, end + 10, y + 4, "  ".join(seen), 12, ink(CONTACT))
+            if guard is None:
+                self._write(paint, end + 10, y + 4, "  ".join(id for id, _ in seen), 12, ink(CONTACT))
+            else:
+                end = self._write(paint, end + 10, y + 4, asks, 12, bold=True) + 6 * bool(asks)
+                for id, colour in seen:
+                    if end < x + w - 110:  # the aim stands at the right
+                        end = self._write(paint, end, y + 4, id, 12, ink(colour)) + 6
             self._write(paint, x + w - 84, y + 4, aim, 12, ink(GREY))
         paint.pop_clip_rect()
 
@@ -993,13 +1280,16 @@ class Viewer:
     def _draw_drones(self) -> None:
         s = self.after
         for racing, name in ((False, "Camera drones"), (True, "Racing drones")):
-            imgui.text_colored(tint(DRONE_COLOURS[racing]), f"{sum((id in s.racing) == racing for id in s.drones)}")
+            colour = DRONE_COLOURS[racing] if s.guard is None else WHITE  # there red is for intruders
+            imgui.text_colored(tint(colour), f"{sum((id in s.racing) == racing for id in s.drones)}")
             imgui.same_line(40)
             imgui.text(name)
             imgui.same_line(PANEL - 16 - 56)
             if imgui.small_button(f"  ADD  ##{name}"):
                 self._add_drone(racing)
         imgui.separator()
+        if s.guard is not None:
+            return self._draw_identities()
         imgui.text_disabled("What the tracker knows. Click to follow.")
         if imgui.begin_table("tracks", 4, imgui.TableFlags_.scroll_y | imgui.TableFlags_.row_bg):
             for heading, share in (("TRACK", 0.9), ("SEEN BY", 1.2), ("KM/H", 0.8), ("+- M", 0.7)):
@@ -1028,6 +1318,45 @@ class Viewer:
                     imgui.pop_style_color()
             imgui.end_table()
 
+    def _draw_identities(self) -> None:
+        """The track table of guard mode: what the system believes, the most dangerous first."""
+        s, guard = self.after, self.after.guard
+        asking = {id: dish for dish, id in guard.asking.items()}
+
+        def safety(id: int) -> tuple:
+            identity = self._identity(id)
+            hostile, danger = np.nan_to_num((identity.hostile, identity.danger))
+            return ("threat", "unknown", "friend").index(identity.verdict), -round(hostile * danger, 2), -round(hostile, 2), id
+
+        imgui.text_disabled("What the system believes. Click to follow.")
+        if imgui.begin_table("identities", 5, imgui.TableFlags_.scroll_y | imgui.TableFlags_.row_bg):
+            for heading, share in (("TRACK", 0.85), ("VERDICT", 1.1), ("HOSTILE", 1), ("ARRIVES", 0.95), ("ASKED", 1.1)):
+                imgui.table_setup_column(heading, imgui.TableColumnFlags_.width_stretch, share)
+            imgui.table_setup_scroll_freeze(0, 1)
+            imgui.table_headers_row()
+            for id in sorted(s.tracks, key=safety):
+                identity = self._identity(id)
+                imgui.push_style_color(imgui.Col_.text, tint(VERDICTS[identity.verdict]))
+                imgui.table_next_row()
+                imgui.table_next_column()
+                clicked, _ = imgui.selectable(f"T-{id:03}", id == self.follow, imgui.SelectableFlags_.span_all_columns)
+                if clicked:
+                    self._look(id)
+                for text in (
+                    identity.verdict.upper() if identity.verdict == "threat" else identity.verdict,
+                    f"{identity.hostile:.0%}" if np.isfinite(identity.hostile) else "-",
+                    f"{identity.arrival:.0f} s" if np.isfinite(identity.arrival) else "-",
+                ):
+                    imgui.table_next_column()
+                    imgui.text(text)
+                imgui.pop_style_color()
+                imgui.table_next_column()
+                if id in asking:
+                    imgui.text(f"dish {asking[id] + 1}")
+                else:
+                    imgui.text_colored(tint(WHITE, 0.7), identity.reply or "-")
+            imgui.end_table()
+
     def _draw_settings(self) -> None:
         """Changes `setup`. It is used when the simulation starts again."""
         s = self.setup
@@ -1035,20 +1364,23 @@ class Viewer:
         titles = {c.title: c for c in CHALLENGES.values()}
         changed, i = imgui.combo("Challenge", list(titles).index(s.title), list(titles))
         if changed:
-            s = replace(list(titles.values())[i], placed=s.placed)
+            new = list(titles.values())[i]
+            s = new if s.intruders or new.intruders else replace(new, placed=s.placed)
         shares = list(TYPES.values())
         changed, i = imgui.combo("Drones", shares.index(s.racing), list(TYPES))
         if changed:
             s = replace(s, racing=shares[i])
         for name, label, lowest, highest, form in (
             ("drones", "At the start", 1, 20, "%d"), ("arrivals", "Arrive later", 0, 10, "%d"),
-            ("buildings", "Buildings", 0, 16, "%d"), ("dishes", "Dishes", 1, 4, "%d"), ("wind", "Wind", 0.0, 12.0, "%.0f m/s"),
+            ("buildings", "Buildings", min(s.intruders, 1), 16, "%d"), ("dishes", "Dishes", 1, 4, "%d"), ("wind", "Wind", 0.0, 12.0, "%.0f m/s"),
         ):
             slider = imgui.slider_int if isinstance(lowest, int) else imgui.slider_float
             changed, value = slider(label, getattr(s, name), lowest, highest, form, imgui.SliderFlags_.always_clamp)
             if changed:
                 s = replace(s, **{name: value})
+        imgui.begin_disabled(s.intruders > 0)  # guard mode always places them
         changed, placed = imgui.checkbox("Best dish positions", s.placed)
+        imgui.end_disabled()
         if changed:
             s = replace(s, placed=placed)
         changed, seed = imgui.input_int("City number", self.seed)
@@ -1057,7 +1389,8 @@ class Viewer:
         imgui.pop_item_width()
         self.setup: Challenge = s
         if (self.seed, s) != self.running:
-            for name, colour in ((imgui.Col_.button, CONTACT), (imgui.Col_.button_hovered, WHITE), (imgui.Col_.text, BLACK)):
+            accent = self.accent
+            for name, colour in ((imgui.Col_.button, accent), (imgui.Col_.button_hovered, WHITE), (imgui.Col_.text, BLACK)):
                 imgui.push_style_color(name, tint(colour))
             if imgui.button("START WITH THESE SETTINGS", (-1, 32)):
                 self._restart()

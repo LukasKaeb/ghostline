@@ -12,6 +12,7 @@ from .city import CHALLENGES, DT, Challenge, build_city, make_drone
 from .director import Director
 from .flight import FlightForces
 from .forecast import FORECAST_SECONDS, FORECAST_STEPS, FlightForecast, Paths
+from .guard import Guard, GuardFlight, GuardView
 from .metrics import Metrics
 from .tracker import Track
 
@@ -49,6 +50,7 @@ class Snapshot:
     held: int  # times a track survived its drone being hidden from every dish
     lost: int  # times it did not
     forces: dict[int, FlightForces]  # simulator data for the chase camera only
+    guard: GuardView | None = None  # only in guard mode
 
 
 class Cover:
@@ -91,6 +93,10 @@ class Session:
     def restart(self, seed: int, challenge: str | Challenge) -> None:
         self.challenge = CHALLENGES.get(challenge, challenge)
         self.sim, self.system = build_city(seed, self.director_type, self.challenge)
+        self.guard = None
+        if isinstance(self.sim, GuardFlight):
+            self.guard = Guard(self.sim.building, self.sim.reach)
+            self.system.director.priority = self.guard.priority
         self.metrics = Metrics(match_distance=30)
         self.cover = Cover()
         self._predictors: dict[Track, FlightForecast] = {}
@@ -117,15 +123,14 @@ class Session:
             detections.extend(sensor.locate(z)[0][None] for z in Z)
             return Z
 
-        tracks = self.system.step(time, scan)
-        truth = {d.id: d.position for d in self.sim.active}
-        matched = self.metrics.add(
-            truth, {t.id: t.position for t in tracks},
-            {t.id: t.P[:3, :3] for t in tracks})
-        places = np.array([d.position for d in self.sim.active]).reshape(-1, 3)
-        hidden = ~np.any([dish.line_of_sight(places) for dish in dishes], axis=0)
-        self.cover.update(time, {d.id: bool(h) for d, h in zip(self.sim.active, hidden)}, matched)
-
+        asking, busy = {}, None
+        if self.guard:
+            choice = self.guard.ask(time, DT, self.system.tracker.confirmed, dishes)
+            if choice:
+                j, track, position, hit = choice
+                asking[j], busy = track, dishes[j]
+                self.guard.evidence[track].update(time, self.sim.reply(busy, position), hit)
+        tracks = self.system.step(time, scan, busy) if busy else self.system.step(time, scan)
         # A track can inherit a lost id. Only uninterrupted estimates share a history.
         self._predictors = {t: self._predictors.get(t) or FlightForecast(self.sim.obstacles, self.sim.flight_box)
                             for t in tracks}
@@ -139,6 +144,24 @@ class Session:
                              ages, blocked_for, time - t.last_seen, path, paths)
 
         views = {t.id: view(t) for t in tracks}
+        guard = None
+        if self.guard:
+            identities = self.guard.assess(time, views)
+            for track in tracks:
+                if identities[track.id].verdict == "threat":
+                    self.sim.remove(track.id, views.pop(track.id).position)
+                    self.system.tracker.tracks.remove(track)
+            tracks = self.system.tracker.confirmed
+            guard = self.sim.view(identities, asking, self.guard.decisions)
+
+        truth = {d.id: d.position for d in self.sim.active}
+        matched = self.metrics.add(
+            truth, {t.id: t.position for t in tracks},
+            {t.id: t.P[:3, :3] for t in tracks})
+        places = np.array([d.position for d in self.sim.active]).reshape(-1, 3)
+        hidden = ~np.any([dish.line_of_sight(places) for dish in dishes], axis=0)
+        self.cover.update(time, {d.id: bool(h) for d, h in zip(self.sim.active, hidden)}, matched)
+
         # Keep the original match, even if the tracker loses the drone or changes its id later.
         errors = {}
         if len(self._forecasts) == self._forecasts.maxlen:
@@ -162,7 +185,7 @@ class Session:
             np.concatenate(detections),
             np.array([dish.pointing for dish in dishes]),
             scores, errors,
-            int(hidden.sum()), self.cover.held, self.cover.lost, self.sim.forces,
+            int(hidden.sum()), self.cover.held, self.cover.lost, self.sim.forces, guard,
         )
 
 
