@@ -9,9 +9,12 @@ pytest.importorskip("pygfx")
 import wgpu
 from rendercanvas.offscreen import RenderCanvas
 
-from autotrack.models import WindStreaks
+from autotrack.guard import GuardView, Identity, Removal
+from autotrack.models import CONTACT, FRIEND, VERDICTS, WHITE, TrackMarker, WindStreaks
 from autotrack.obstacles import Obstacles
 from autotrack.viewer import Viewer, direction, project
+
+THREAT = VERDICTS["threat"]
 
 
 @pytest.fixture
@@ -44,6 +47,102 @@ def click(viewer, x, y):
     send(viewer, "pointer_move", button=0, **mouse)
     send(viewer, "pointer_down", button=1, **mouse)
     send(viewer, "pointer_up", button=1, **mouse)
+
+
+class Guard:
+    """Stands in for the engine of guard mode, which is built elsewhere: a plausible GuardView on every snapshot of a run.
+
+    Dishes ask the tracks that could arrive first. Friends mostly answer, intruders do not. Whatever is called a threat
+    disappears from the snapshots that follow, and so does an intruder that reaches the building.
+    """
+
+    def __init__(self, viewer, intruders=(2, 5, 7), reach=60.0, seed=0):
+        i = np.argmin(np.linalg.norm((viewer.buildings.lo + viewer.buildings.hi)[:, :2] / 2 - 500, axis=1))
+        self.building, self.reach = np.array([viewer.buildings.lo[i], viewer.buildings.hi[i]]), reach
+        self.intruders, self.rng, self.steps = frozenset(intruders), np.random.default_rng(seed), 0
+        self.hostile, self.asked, self.replies, self.first, self.decided = {}, {}, {}, {}, {}
+        self.gone, self.dead, self.removals, self.breaches = set(), set(), [], []  # drones and tracks that were removed
+        step = viewer.session.step
+        viewer.session.step = lambda commands=(): Later(step(commands), self)
+        viewer.upcoming = Later(viewer.upcoming, self)
+
+    def gap(self, point) -> float:
+        """Metres from the building."""
+        return float(np.linalg.norm(np.maximum(0, np.maximum(self.building[0] - point, point - self.building[1]))))
+
+    def __call__(self, s):
+        self.steps += 1
+        places = {id: poses[0][-1] for id, poses in s.drones.items()}
+        self.owner = owner = {}  # the simulated drone under each track
+        arrival = {}
+        for id, track in s.tracks.items():
+            near = min(places, key=lambda drone: np.linalg.norm(places[drone] - track.position), default=None)
+            owner[id] = near if near is not None and np.linalg.norm(places[near] - track.position) < 30 else None
+            to = self.building.mean(axis=0) - track.position
+            closing = track.velocity @ to / np.linalg.norm(to)
+            arrival[id] = max(self.gap(track.position) - self.reach, 0) / closing if closing > 3 else np.inf
+
+        def left() -> list[int]:
+            return [id for id in s.tracks if id not in self.dead and owner[id] not in self.gone]
+
+        asking = {}
+        open = sorted((id for id in left() if 0.12 < self.hostile.get(id, 0.5) < 0.9), key=arrival.get)
+        for dish in ((self.steps // 2 + i) % len(s.aims) for i in range(2 * (self.steps % 2))):  # two dishes, every other step
+            ask = [id for id in open if dish not in s.tracks[id].blocked_for and id not in asking.values()]
+            asking.update({dish: id for id in ask[:1]})
+        for id in asking.values():
+            chances = {None: (0, 0, 1), True: (0.1, 0.5, 0.4), False: (0.8, 0, 0.2)}[owner[id] and owner[id] in self.intruders]
+            self.replies[id] = str(self.rng.choice(["valid", "wrong", "silent"], p=chances))
+            self.asked[id] = self.asked.get(id, 0) + 1
+            h = self.hostile.get(id, 0.5)
+            self.hostile[id] = {"valid": 0.6 * h, "wrong": 1 - 0.3 * (1 - h), "silent": 1 - 0.75 * (1 - h)}[self.replies[id]]
+        identities = {}
+        for id in left():
+            h = self.hostile.get(id, 0.5)
+            verdict = "friend" if h <= 0.12 else "threat" if h >= 0.9 else "unknown"
+            danger = float(np.clip(1 - arrival[id] / 20, 0, 1))
+            identities[id] = Identity(verdict, h, danger, arrival[id], self.asked.get(id, 0), self.replies.get(id))
+            start = self.first.setdefault(id, s.time)
+            if verdict != "unknown":
+                self.decided.setdefault(id, s.time - start)
+            if verdict == "threat":  # the drone there is taken out at once
+                drone = owner[id]
+                self.removals.append(Removal(
+                    s.time, id, s.tracks[id].position, drone, drone is not None and drone not in self.intruders, arrival[id]))
+                self.dead.add(id)
+                self.gone |= {drone} - {None}
+        for drone in self.intruders & places.keys() - self.gone:
+            if self.gap(places[drone]) < self.reach:
+                self.breaches.append((s.time, drone))
+                self.gone.add(drone)
+        stopped = [r.warning for r in self.removals if r.drone in self.intruders]
+        scores = {
+            "stopped": len(stopped), "breaches": len(self.breaches), "friends_removed": sum(r.friend for r in self.removals),
+            "empty_removals": sum(r.drone is None for r in self.removals),
+            "warning": np.mean([w for w in stopped if np.isfinite(w)] or [np.nan]),
+            "decision": np.mean([*self.decided.values()] or [np.nan])}
+        return replace(
+            s, drones={id: poses for id, poses in s.drones.items() if id not in self.gone},
+            tracks={id: s.tracks[id] for id in left()}, racing=s.racing - self.gone,
+            guard=GuardView(
+                self.building, self.reach, {id: identities[id] for id in left()},
+                {dish: id for dish, id in asking.items() if id in left()}, self.intruders,
+                tuple(self.removals), tuple(self.breaches), scores))
+
+
+class Later:
+    """A snapshot that is still being computed, with guard mode added once it is there."""
+
+    def __init__(self, future, change):
+        self.future, self.change, self.value = future, change, None
+
+    def done(self):
+        return self.future.done()
+
+    def result(self):
+        if self.value is None:
+            self.value = self.change(self.future.result())
+        return self.value
 
 
 def test_viewer_controls(viewer):
@@ -315,3 +414,157 @@ def test_contact_beam_follows_the_displayed_track_and_stops_at_walls(viewer):
     viewer._update_sight_lines()
     assert not np.isfinite(viewer.sight.geometry.positions.data).any()
     assert not viewer.dish_frames[0].lines
+
+
+def in_guard_mode(viewer, identities=None, asking=None, intruders=(), removals=(), breaches=(), scores=None):
+    """Put the snapshot on screen in guard mode, with the first building as the one to protect. Returns the picture."""
+    building = np.array([viewer.buildings.lo[0], viewer.buildings.hi[0]])
+    guard = GuardView(building, 60.0, identities or {}, asking or {}, frozenset(intruders), removals, breaches, scores or {})
+    viewer.after = replace(viewer.after, guard=guard)
+    return viewer.canvas.draw()
+
+
+def rgb(colour: str) -> np.ndarray:
+    return np.array([int(colour[i:i + 2], 16) for i in (1, 3, 5)])
+
+
+def coloured(picture, colour: str, x: float, y: float, r: int = 30) -> int:
+    """How many pixels within `r` of a place have this colour."""
+    near = picture[max(int(y) - r, 0):int(y) + r, max(int(x) - r, 0):int(x) + r, :3].astype(int)
+    return int(np.all(np.abs(near - rgb(colour)) < 40, axis=2).sum())
+
+
+def test_guard_mode_colours_tracks_by_verdict_and_drones_by_truth(viewer):
+    Guard(viewer, intruders=(2, 5))
+    play(viewer, 31)
+    viewer.paused, viewer.goal_distance = True, None
+    picture = viewer.canvas.draw()
+    guard = viewer.after.guard
+    assert {identity.verdict for identity in guard.identities.values()} == {"unknown", "friend"}
+    np.testing.assert_array_equal(viewer.zone.box, guard.building)
+    assert {id for id, drone in viewer.drones.items() if drone.red} == guard.intruders & viewer.drones.keys() != set()
+    for id, marker in viewer.markers.items():
+        verdict = guard.identities[id].verdict
+        assert marker.meshes[0].material is TrackMarker.MATERIALS[verdict][0]
+        [(x, y)], [front] = project(viewer.camera, (0, 0, 1200, 800), viewer._track_position(id))
+        if front and 330 < x < 900 and 90 < y < 770:  # clear of the panels
+            assert coloured(picture, VERDICTS[verdict], x, y) > 20
+    # Yellow is a verdict now, so no contact line has it.
+    lines = viewer.sight.geometry.colors.data[:, :3]
+    assert len(lines) > 2 and not np.isclose(lines, rgb(CONTACT) / 255, atol=0.01).all(axis=1).any()
+    # The answer of a track that was just asked can still be read.
+    assert viewer.answers and all(guard.identities[id].reply and viewer._asker(id) == dish for dish, id in guard.asking.items())
+
+    # The table has the most dangerous track first, and friends last.
+    risk = {id: identity.hostile * identity.danger for id, identity in guard.identities.items() if identity.verdict == "unknown"}
+    click(viewer, 60, 294)
+    assert risk[viewer.follow] > max(risk.values()) - 0.01
+
+    # Without guard mode everything is as before.
+    viewer.after = replace(viewer.after, guard=None)
+    viewer.canvas.draw()
+    assert viewer.zone is None and not any(drone.red for drone in viewer.drones.values())
+    assert all(marker.meshes[0].material in (TrackMarker.MATERIALS[False][0], TrackMarker.MATERIALS[True][0])
+               for marker in viewer.markers.values())
+
+
+def test_a_dish_that_asks_sends_dashes_to_the_track(viewer):
+    play(viewer, 15)
+    viewer.paused, viewer.blend, viewer.goal_distance = True, 1, None
+    tracks = list(viewer.after.tracks.items())[:3]
+    (id, track), *_ = tracks
+    identities = {id: Identity(verdict, 0.6, 0.5, 12.0, 1, "silent")
+                  for (id, _), verdict in zip(tracks, ("unknown", "friend", "threat"))}
+    picture = in_guard_mode(viewer, identities, asking={2: id})
+    dashes = viewer.ask.geometry.positions.data
+    dashes = dashes[np.isfinite(dashes).all(axis=1)]
+    start, way = viewer.dishes[2].position, track.position - viewer.dishes[2].position
+    along = (dashes - start) @ way / (way @ way)
+    assert len(dashes) >= 8 and along.min() >= 0 and along.max() <= 1 + 1e-6  # several dashes that end at the track
+    np.testing.assert_allclose(dashes, start + along[:, None] * way, atol=0.01)
+    yellow = np.tile(rgb(VERDICTS["unknown"]) / 255, (len(dashes), 1))
+    np.testing.assert_allclose(viewer.ask.geometry.colors.data[2:, :3], yellow, atol=0.01)
+    assert [frame.asked for frame in viewer.dish_frames] == [None, None, id, None]
+    # Each verdict has its colour, also for a track that guard mode keeps as a threat.
+    for (id, _), verdict in zip(tracks, ("unknown", "friend", "threat")):
+        [(x, y)], [front] = project(viewer.camera, (0, 0, 1200, 800), viewer._track_position(id))
+        if front and 330 < x < 900 and 90 < y < 770:
+            assert coloured(picture, VERDICTS[verdict], x, y) > 20
+
+    in_guard_mode(viewer, identities)
+    assert not np.isfinite(viewer.ask.geometry.positions.data).any()
+    assert all(frame.asked is None for frame in viewer.dish_frames)
+
+
+def test_a_removed_drone_does_not_break_cameras_or_inspection(viewer):
+    guard = Guard(viewer, intruders=())
+    play(viewer, 20)
+
+    def remove(drone):
+        """Take it out of the snapshots that follow, and look at the middle of the step in which it is gone."""
+        guard.gone.add(drone)
+        play(viewer, 1)
+        assert drone in viewer.before.drones and drone not in viewer.after.drones
+        viewer.paused, viewer.blend = True, 0.5
+        viewer.canvas.draw()
+        viewer.paused = False
+        assert drone not in viewer.drones and np.isfinite(viewer.camera.world.matrix).all()
+
+    send(viewer, "key_down", key="c")
+    play(viewer, 5)
+    chased = viewer.chase
+    remove(chased)
+    assert viewer.chase is None
+    play(viewer, 5)
+
+    track, drone = next((track, drone) for track, drone in guard.owner.items() if drone is not None and drone != chased)
+    viewer._look(track)
+    play(viewer, 5)
+    assert viewer.follow == track
+    remove(drone)
+    assert viewer.follow is None and track not in viewer.markers
+    play(viewer, 5)
+
+    send(viewer, "key_down", key="Escape")
+    play(viewer, 30)  # back to the overview, where drones are in view
+    send(viewer, "key_down", key="f")
+    inspected = viewer.inspected
+    assert viewer.show["Physics"] and inspected in viewer.drones
+    remove(inspected)
+    assert viewer.inspected != inspected
+    play(viewer, 5)
+    assert len(viewer.after.drones) == len(viewer.drones) > 0
+
+
+def test_removals_and_breaches_are_events_and_mistakes_stand_out(viewer):
+    play(viewer, 12)
+    viewer.paused, viewer.goal_distance = True, None
+    for _ in viewer.dishes:
+        viewer.canvas.draw()
+    plain = viewer.canvas.draw().copy()
+    time, place = viewer.after.time, np.array([500.0, 500.0, 150.0])
+    [(x, y)], _ = project(viewer.camera, (0, 0, 1200, 800), place)
+    old = (Removal(time - 30, 3, place, 3, False, 12.4), Removal(time - 20, 4, place, 4, True, 5.0),
+           Removal(time - 10, 5, place, None, False, np.inf))
+    quiet = in_guard_mode(viewer, removals=old, breaches=((time - 5, 9),), scores={"stopped": 1, "warning": np.nan})
+    assert [event[1:5] for event in viewer._events()] == [
+        ("DRONE 9", THREAT, "BREACH", "an intruder got through"), ("T-005", WHITE, "MISTAKE", "nothing was there"),
+        ("T-004", FRIEND, "MISTAKE", "a friend was removed"), ("T-003", THREAT, None, "threat removed, 12 s before the building")]
+    assert [value for _, value, *_ in viewer._guard_scores(wide=True)] == ["1", "-", "- / -", "-", "-"]
+    # These are long over. They stand in the list, with nothing left where it happened.
+    assert coloured(quiet, THREAT, 315, 78, 6) > 20 and coloured(quiet, FRIEND, 315, 130, 6) > 20
+    assert coloured(quiet, THREAT, x, y, 40) == coloured(quiet, FRIEND, x, y, 40) == 0
+
+    fresh = in_guard_mode(viewer, removals=(Removal(time, 6, place, 6, False, 8.0),))
+    assert coloured(fresh, THREAT, x, y, 40) > 50
+    mistake = in_guard_mode(viewer, removals=(Removal(time, 6, place, 6, True, 8.0),))
+    assert coloured(mistake, FRIEND, x, y, 40) > 50 and coloured(mistake, THREAT, x, y, 40) == 0
+    in_guard_mode(viewer, breaches=((time, 9),))
+    assert viewer.zone.rim.material.color.hex == THREAT
+    in_guard_mode(viewer)
+    assert viewer.zone.rim.material.color.hex == WHITE
+
+    viewer.after = replace(viewer.after, guard=None)
+    for _ in viewer.dishes:
+        viewer.canvas.draw()
+    np.testing.assert_array_equal(viewer.canvas.draw(), plain)
