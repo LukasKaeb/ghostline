@@ -68,7 +68,7 @@ CHALLENGES = {
     "misaligned": Challenge("Dishes that point slightly wrong", flaws=Flaws(bias=2.5)),
     "outage": Challenge("Dishes that fail unnoticed", flaws=Flaws(outages=((0, 15, 45), (2, 40, 70)))),
     "guard": Challenge("Guard a building", drones=4, arrivals=1, racing=0.5, placed=True, intruders=6, reach=40),
-    "prison": Challenge("Prison at night", drones=6, arrivals=0, buildings=24, deliveries=4, seconds=120, flaws=Flaws(low=0.4)),
+    "prison": Challenge("Prison at night", drones=6, arrivals=0, buildings=24, deliveries=4, seconds=140, flaws=Flaws(low=0.4)),
     "storm": Challenge(
         "A bit of everything", drones=8, arrivals=2, formation="pairs", cruise=(12, 20), patience=8,
         flaws=Flaws(pd=0.7, false_alarms=1, bias=1.2, glint=0.05, merge=2, outages=((1, 25, 45),))),

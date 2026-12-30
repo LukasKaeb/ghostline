@@ -53,7 +53,7 @@ def run(job: tuple[str, int], director: type[Director] = Director, placed: bool 
         spent.append(time.perf_counter() - start)
     drones = session.metrics.truths * DT / 60  # drone minutes
     return {
-        **snapshot.scores, "switches": snapshot.scores["id_switches"] / drones,
+        **snapshot.scores, "switches": snapshot.scores["id_switches"] / drones if drones else np.nan,
         "held": snapshot.held, "lost": snapshot.lost, "ms": 1000 * np.median(spent),
         **(snapshot.guard.scores if snapshot.guard else {})}
 

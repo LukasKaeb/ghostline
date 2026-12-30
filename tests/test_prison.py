@@ -5,7 +5,7 @@ import pytest
 
 from autotrack import AngularSensor, benchmark
 from autotrack.city import DT, build_city
-from autotrack.prison import IN_TIME, WING_HEIGHT, Call, Watch, make_site, outside_wall
+from autotrack.prison import IN_TIME, WING_HEIGHT, Call, Watch, _around, make_site, outside_wall
 from autotrack.session import Session, TrackView
 from autotrack.sim import Flaws, Simulation, Target
 
@@ -129,12 +129,40 @@ def test_calls_are_judged_by_the_wing_and_by_the_time_left():
         return Call(time, id, wing, drones[id].position, drones[id].position)
 
     a, b, c, d = smugglers
-    sim.judge([call(id, 80, None) for id in smugglers[:3]] + [call(other.id, 80, None), call(other.id, 81, None)])
-    sim.judge([call(a, 100 - IN_TIME, sim.wings[a]), call(b, 101 - IN_TIME, sim.wings[b]), call(c, 80, (sim.wings[c] + 1) % 4)])
-    sim.judge([Call(90, 99, None, np.array([500.0, 500, 300]), np.zeros(3))])  # nothing is there
+    owners = {id: id for id in drones}
+    sim.judge([call(id, 80, None) for id in smugglers[:2]] + [call(other.id, 80, None), call(other.id, 81, None)], owners)
+    sim.judge([call(a, 99.8 - IN_TIME, sim.wings[a]), call(b, 100 - IN_TIME, sim.wings[b])], owners)
+    sim.judge([call(c, 80, (sim.wings[c] + 1) % 4)], owners)  # its first alarm went to another drone
+    sim.judge([Call(90, 99, None, np.array([500.0, 500, 300]), np.zeros(3))], owners)  # nothing is there
     for id in smugglers:
+        drones[id].arrived = 99.9  # between two steps
         sim._deliver(drones[id])
     assert [o.kind for o in sim.outcomes] == ["false alarm"] * 2 + ["in time", "late", "wrong wing", "missed"]
+    assert sim.alarms.keys() == {a, b, c, other.id}
+    scores = sim.view({}, []).scores
+    assert [scores[k] for k in ("false_alarms", "in_time", "late", "wrong_wing", "missed")] == [2, 1, 1, 1, 1]
+
+
+def test_calls_go_to_the_drone_that_the_track_follows():
+    sim, _ = build_city(803, challenge="prison")
+    a, b = sorted(sim.intruders)[:2]
+    drones = {d.id: d for d in sim.targets}
+    for d in sim.targets:
+        d.start, d.position = 0.0, np.array([900.0, 80 * d.id, 50])
+    drones[a].position, drones[b].position = np.array([400.0, 0, 50]), np.array([410.0, 0, 50])
+    places = {21: np.array([401.0, 0, 50]), 22: np.array([404.0, 0, 50])}  # both are nearest to the first drone
+    sim.judge([Call(0, track, None, p, p) for track, p in places.items()], {21: a, 22: b})
+    assert sim.alarms.keys() == {a, b} and not sim.outcomes
+    sim.judge([Call(0, 23, None, places[21], places[21])], {21: a, 22: b})  # a ghost of a known drone
+    assert not sim.outcomes
+
+
+@pytest.mark.parametrize("a, b", [([500, 100], [500, 680]), ([667, 670], [100, 500]), ([200, 900], [670, 667])])
+def test_legal_pilots_keep_out_of_the_prison(a, b):
+    a, b = np.array(a, float), np.array(b, float)
+    way = [a, *_around(a, b, 45), b]
+    flown = np.concatenate([p + np.linspace(0, 1, 500)[:, None] * (q - p) for p, q in zip(way, way[1:])])
+    assert outside_wall(flown).min() > min(45, outside_wall(a), outside_wall(b)) - 2
 
 
 def test_drones_near_the_ground_or_a_wall_are_harder_to_see():
@@ -150,7 +178,7 @@ def test_drones_near_the_ground_or_a_wall_are_harder_to_see():
             sim.advance(0.25)
         return hits / 1500
 
-    away, wall, ground = [450, 450, 40], [500, 440, WING_HEIGHT], [450, 450, 5]
+    away, wall, ground = [450, 450, 40], [500, 436, WING_HEIGHT], [450, 450, 5]
     assert share(away, 0.4) == share(away, 0)
     for place in (wall, ground):
         assert share(place, 0.4) == pytest.approx(0.6 * share(place, 0), abs=0.05)

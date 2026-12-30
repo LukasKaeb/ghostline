@@ -48,24 +48,27 @@ def make_site(rng, houses: int = 24) -> Obstacles:
     return Obstacles(np.concatenate(lo), np.concatenate(hi))
 
 
-def outside_wall(points, margin: float = 0.0) -> np.ndarray:
-    """Metres from the wall on the ground, 0 inside of it or within `margin` of it."""
+def outside_wall(points) -> np.ndarray:
+    """Metres from the wall on the ground, 0 inside of it."""
     points = np.asarray(points, float)[..., :2]
-    return np.linalg.norm(points - points.clip(WALL[0, :2] - margin, WALL[1, :2] + margin), axis=-1)
+    return np.linalg.norm(points - points.clip(WALL[0, :2], WALL[1, :2]), axis=-1)
 
 
 def _around(a: np.ndarray, b: np.ndarray, margin: float) -> list[np.ndarray]:
-    """Places to fly through from a to b without crossing the prison. Legal pilots keep out of its airspace."""
+    """Places to fly through from a to b without crossing the prison. Legal pilots keep out of its airspace.
+
+    They stay `margin` metres away from the wall, or as far as a and b are.
+    """
+    margin = min(margin, outside_wall(a), outside_wall(b))
+
     def crosses(p, q):
-        return (outside_wall(p + np.linspace(0, 1, 60)[:, None] * (q - p), margin - 1) == 0).any()
+        return (outside_wall(p + np.linspace(0, 1, 200)[:, None] * (q - p)) < margin - 1).any()
 
     corners = CENTRE + (150 + margin) * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
     if not crosses(a, b):
         return []
     ways = [[c] for c in corners] + [[corners[i], corners[(i + d) % 4]] for i in range(4) for d in (1, -1)]
     ways = [w for w in ways if not any(crosses(p, q) for p, q in zip([a, *w], [*w, b]))]
-    if not ways:
-        return []
     return min(ways, key=lambda w: sum(np.linalg.norm(q - p) for p, q in zip([a, *w], [*w, b])))
 
 
@@ -251,23 +254,30 @@ class PrisonFlight(FlightSimulation):
 
     def _deliver(self, drone: Drone) -> None:
         call, wing = self.named.get(drone.id), self.wings[drone.id]
-        lead = self.time - call.time if call else 0.0
+        lead = drone.arrived - call.time if call else 0.0
         kind = ("missed" if call is None else "wrong wing" if call.wing != wing
                 else "in time" if lead >= IN_TIME else "late")
         self.outcomes.append(Outcome(self.time, kind, drone.id, wing, lead, drone.position.copy()))
 
-    def judge(self, calls: list[Call]) -> None:
+    def judge(self, calls: list[Call], owners: dict[int, int]) -> None:
+        """`owners` says which drone each track follows. A second track of one drone belongs to the nearest."""
         for call in calls:
-            drone = min(self.active, key=lambda d: np.linalg.norm(d.position - call.position), default=None)
-            if drone is not None and np.linalg.norm(drone.position - call.position) > MATCH:
-                drone = None
-            known = self.alarms if call.wing is None else self.named
-            if drone is not None and drone.id in known:
-                continue
-            if drone is not None:
-                known[drone.id] = call
-            if call.wing is None and (drone is None or drone.id not in self.intruders):
-                self.outcomes.append(Outcome(self.time, "false alarm", drone and drone.id, None, 0.0, call.position))
+            id = owners.get(call.track)
+            if id is None:
+                gaps = {d.id: np.linalg.norm(d.position - call.position) for d in self.active}
+                id = min(gaps, key=gaps.get, default=None)
+                if id is not None and gaps[id] > MATCH:
+                    id = None
+            if id is None:
+                wrong = call.wing is None  # the alarm of this track has been judged before
+            else:
+                # Tracks can swap their drones. Then the name of the wing is the first alarm for this drone.
+                wrong = id not in self.alarms and id not in self.intruders
+                self.alarms.setdefault(id, call)
+                if call.wing is not None:
+                    self.named.setdefault(id, call)
+            if wrong:
+                self.outcomes.append(Outcome(self.time, "false alarm", id, None, 0.0, call.position))
 
     def view(self, identities: dict[int, Intent], calls: list[Call]) -> PrisonView:
         kinds = [o.kind for o in self.outcomes]

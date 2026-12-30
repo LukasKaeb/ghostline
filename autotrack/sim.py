@@ -28,8 +28,8 @@ class Flaws:
     bias: float = 0.0  # each measurement component of each sensor is off by a fixed error, this many sigmas (typical)
     glint: float = 0.0  # share of detections with GLINT_FACTOR times the usual noise
     merge: float = 0.0  # targets closer than this many sigmas in every component give one detection between them
-    low: float = 0.0  # share of detections that echoes swallow within LOW metres of the ground or a wall
     outages: tuple[tuple[int, float, float], ...] = ()  # (sensor, from, until): it reports nothing, and no fault either
+    low: float = 0.0  # share of detections that echoes swallow within LOW metres of the ground or a wall
 
 
 GLINT_FACTOR = 6.0
@@ -85,8 +85,10 @@ class Simulation:
             chance = real.detection_probability(X)
             if self.flaws.low:
                 near = X[:, 2] < LOW
-                if real.obstacles is not None:
-                    near |= real.obstacles.inflated(LOW).contains(X[:, :3])
+                walls = getattr(real, "obstacles", None)
+                if walls is not None:
+                    gaps = X[:, None, :3] - X[:, None, :3].clip(walls.lo, walls.hi)
+                    near |= (np.linalg.norm(gaps, axis=2) < LOW).any(axis=1)
                 chance = chance * np.where(near, 1 - self.flaws.low, 1)
             Z = real.measure(X[rng.random(len(X)) < chance])
             if self.flaws.merge:

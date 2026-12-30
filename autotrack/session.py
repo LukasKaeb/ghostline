@@ -161,14 +161,15 @@ class Session:
                     self.system.tracker.tracks.remove(track)
             tracks = self.system.tracker.confirmed
             guard = self.sim.view(identities, asking, self.guard.decisions)
-        if self.watch:
-            self.sim.judge(self.watch.assess(time, DT, views, self.sim.patrol))
-            guard = self.sim.view(self.watch.identities, self.watch.calls)
 
         truth = {d.id: d.position for d in self.sim.active}
         matched = self.metrics.add(
             truth, {t.id: t.position for t in tracks},
             {t.id: t.P[:3, :3] for t in tracks})
+        if self.watch:
+            calls = self.watch.assess(time, DT, views, self.sim.patrol)
+            self.sim.judge(calls, {track: drone for drone, track in matched.items()})
+            guard = self.sim.view(self.watch.identities, self.watch.calls)
         places = np.array([d.position for d in self.sim.active]).reshape(-1, 3)
         hidden = ~np.any([dish.line_of_sight(places) for dish in dishes], axis=0)
         self.cover.update(time, {d.id: bool(h) for d, h in zip(self.sim.active, hidden)}, matched)
