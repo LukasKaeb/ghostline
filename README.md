@@ -46,6 +46,21 @@ Each row averages 24 runs of 70 seconds on seeds outside the training set. IDF1 
 
 [See all 24 paired runs, metric definitions and reproduction commands →](docs/benchmarks.md)
 
+## Where should the dishes stand?
+
+At the corners, the four dishes miss much of the city. In the low maze, buildings hide **39%** of the airspace from all of them. A small [planner](autotrack/placement.py) reads the building map and picks better places along the edge. That leaves **3%** hidden.
+
+![Two maps of the same maze. With corner dishes 43% of the airspace is hidden, with planned positions 3%. Lost IDs in 24 flights each fall from 22 to 0 in the maze, 57 to 2 in racing, 66 to 7 with combined faults and 7 to 0 in the standard city.](docs/assets/placement.svg)
+
+| Scenario | Coverage | IDF1 | Position RMSE | Mean error at +2 s |
+| --- | ---: | ---: | ---: | ---: |
+| Standard city | 90.0% → 93.3% | 0.933 → 0.964 | 4.85 → 3.05 m | 5.79 → 4.57 m |
+| Low flight in a maze | 65.6% → 91.6% | 0.739 → 0.953 | 6.24 → 3.73 m | 6.87 → 5.20 m |
+| Racing | 85.0% → 95.1% | 0.823 → 0.971 | 6.89 → 4.37 m | 19.73 → 16.14 m |
+| Combined sensor faults | 82.9% → 91.4% | 0.791 → 0.889 | 7.93 → 5.50 m | 15.68 → 13.15 m |
+
+The drones fly the same routes and the hardware stays the same. Try it with `uv run --locked ghostline maze --seed 201 --placed`. All other results on this page use the corner dishes.
+
 ## Where will it be in two seconds?
 
 A small recurrent network corrects the motion model's forecast. It now knows where the buildings stand, works at every speed and learned from 1,239 simulated flights. Before, it learned from 79 and only helped with fast drones. The new forecast was closer in **all 96 paired runs**.

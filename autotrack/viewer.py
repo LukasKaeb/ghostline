@@ -108,9 +108,9 @@ def draw_force(paint, origin: np.ndarray, vector: np.ndarray, colour: str) -> No
 
 
 class Viewer:
-    def __init__(self, canvas, seed: int = 0, challenge: str = "city"):
+    def __init__(self, canvas, seed: int = 0, challenge: str | Challenge = "city"):
         self.canvas = canvas
-        self.seed, self.setup = seed, CHALLENGES[challenge]  # as chosen in the settings
+        self.seed, self.setup = seed, CHALLENGES.get(challenge, challenge)  # as chosen in the settings
         self.running = self.seed, self.setup
         self.session = RemoteSession(seed, challenge)
         self.speed, self.paused = 1.0, False
@@ -1035,7 +1035,7 @@ class Viewer:
         titles = {c.title: c for c in CHALLENGES.values()}
         changed, i = imgui.combo("Challenge", list(titles).index(s.title), list(titles))
         if changed:
-            s = list(titles.values())[i]
+            s = replace(list(titles.values())[i], placed=s.placed)
         shares = list(TYPES.values())
         changed, i = imgui.combo("Drones", shares.index(s.racing), list(TYPES))
         if changed:
@@ -1048,6 +1048,9 @@ class Viewer:
             changed, value = slider(label, getattr(s, name), lowest, highest, form, imgui.SliderFlags_.always_clamp)
             if changed:
                 s = replace(s, **{name: value})
+        changed, placed = imgui.checkbox("Best dish positions", s.placed)
+        if changed:
+            s = replace(s, placed=placed)
         changed, seed = imgui.input_int("City number", self.seed)
         if changed:
             self.seed = max(seed, 0)
@@ -1106,11 +1109,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Ghostline 3D tracking simulation")
     parser.add_argument("challenge", nargs="?", default="city", choices=CHALLENGES, help="what makes the tracking hard")
     parser.add_argument("--seed", type=int, default=0, help="city and drones to use (default 0)")
+    parser.add_argument("--placed", action="store_true", help="put the dishes where they see the most, not at the corners")
     args = parser.parse_args()
     from rendercanvas.glfw import RenderCanvas, loop  # needs a display, so not at import time
 
     canvas = RenderCanvas(size=(1440, 880), title="Ghostline", update_mode="continuous", max_fps=60)
-    viewer = Viewer(canvas, args.seed, args.challenge)
+    viewer = Viewer(canvas, args.seed, replace(CHALLENGES[args.challenge], placed=args.placed))
     try:
         loop.run()
     finally:

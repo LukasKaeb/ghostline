@@ -85,7 +85,7 @@ def test_settings_start_a_new_simulation(viewer):
     viewer.setup = replace(viewer.setup, racing=0.5, drones=4, arrivals=0, buildings=3, dishes=2)
     viewer.canvas.draw()
     viewer.canvas.draw()
-    click(viewer, 150, 458)  # start
+    click(viewer, 150, 490)  # start
     play(viewer, 5)
     assert viewer.after.time < 3
     assert len(viewer.after.drones) == 4 and viewer.after.racing == {2, 4}

@@ -1,6 +1,6 @@
 # Tracking benchmarks
 
-[Ghostline](../README.md) · [Raw scores](results/director.csv) · [Sweep baseline](results/sweep.csv) · [Metric definitions](../autotrack/metrics.py)
+[Ghostline](../README.md) · [Raw scores](results/director.csv) · [Sweep baseline](results/sweep.csv) · [Planned positions](results/placed.csv) · [Metric definitions](../autotrack/metrics.py)
 
 ## What changes when the dishes choose where to look?
 
@@ -59,6 +59,39 @@ The first version judged every drone. On seeds 201–224 it helped in racing, bu
 
 On seeds 201–224 the racing IDF1 rose in 17 cities and fell in one. With combined faults it slipped from 0.793 to 0.791.
 
+### What better dish positions add
+
+![Hidden airspace in one maze with corner dishes and with planned positions, and lost IDs for both](assets/placement.svg)
+
+The [planner](../autotrack/placement.py) tests 80 sites along the edge of the city, 50 m apart and 35 m high. It takes the one that sees the most of the flight area, then the one that adds the most to it, and so on. A second view of the same place counts for less, and the dishes stay at least 200 m apart. It only uses the building map and the flight area, and takes about half a second. Steering and tracking stay the same.
+
+Error is the `error` column of the CSV. It includes misses and false tracks.
+
+| Scenario | Flights | Coverage | IDF1 | Error | Flights with lower error | Lost IDs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard city | 24 | 90.0% → 93.3% | 0.933 → 0.964 | 4.94 → 3.41 m | 20 / 24 | 7 → 0 |
+| Low flight in a maze | 24 | 65.6% → 91.6% | 0.739 → 0.953 | 8.27 → 4.02 m | 24 / 24 | 22 → 0 |
+| Racing | 24 | 85.0% → 95.1% | 0.823 → 0.971 | 7.48 → 4.22 m | 24 / 24 | 57 → 2 |
+| Combined faults | 24 | 82.9% → 91.4% | 0.791 → 0.889 | 8.79 → 5.71 m | 22 / 24 | 66 → 7 |
+| Crossing pairs | 12 | 86.9% → 97.8% | 0.878 → 0.981 | 5.60 → 3.00 m | 12 / 12 | 28 → 0 |
+| Swarm | 12 | 87.1% → 96.2% | 0.859 → 0.940 | 5.88 → 2.90 m | 12 / 12 | 46 → 4 |
+| Dodging drones | 12 | 80.0% → 94.5% | 0.848 → 0.971 | 7.05 → 3.90 m | 12 / 12 | 11 → 0 |
+| Twenty drones | 12 | 88.5% → 94.5% | 0.919 → 0.971 | 5.13 → 3.56 m | 11 / 12 | 17 → 0 |
+| Ten times the false alarms | 12 | 85.6% → 93.4% | 0.882 → 0.965 | 6.06 → 3.74 m | 10 / 12 | 12 → 0 |
+| Weak dishes | 12 | 81.5% → 89.1% | 0.869 → 0.941 | 7.00 → 4.80 m | 11 / 12 | 14 → 1 |
+| Outlier readings | 12 | 86.5% → 94.8% | 0.882 → 0.967 | 6.04 → 3.74 m | 11 / 12 | 10 → 0 |
+| Misaligned dishes | 12 | 86.0% → 94.9% | 0.905 → 0.973 | 6.66 → 3.62 m | 11 / 12 | 6 → 0 |
+| Dish outages | 12 | 81.6% → 92.1% | 0.866 → 0.957 | 6.65 → 4.12 m | 10 / 12 | 10 → 1 |
+| **All** | 204 | | | | 190 / 204 | **306 → 15** |
+
+An ID can only get lost behind a building if the drone was hidden from every dish. That happened 963 times with the corner dishes and 98 times with the planned ones. Fewer hidden drones explain most of the gain. Of the drones that were hidden, 32% and 15% lost their ID.
+
+Not every flight improves. 14 of 204 had a higher error, the worst being combined faults city 204, from 5.0 to 9.2 m. The sites were developed on seeds 720–727.
+
+In three of the worse city flights, one drone stayed in clear sight for a long time while the dishes looked elsewhere. The planner only considers what a dish can see, not how often it looks there. Forcing one dish onto each side helped in those flights, but not on 64 development flights.
+
+We also tried to improve where the dishes look. Even dishes that see in all directions at once would only raise coverage from 71% to 78% in the maze and from 89% to 93% in racing. Five other planners and a test that always knew the best of six in advance gained little, so the steering stays as it is.
+
 ### How to read the scores
 
 - **Coverage** is the fraction of simulated drone observations matched to a confirmed track. At each scan, [the scorer](../autotrack/metrics.py) finds a one-to-one assignment with distances capped at 30 m. It rejects matches at or above that limit. An estimate can count even during an occlusion.
@@ -79,6 +112,10 @@ From the repository root, run the following commands. The CSVs are written to th
 export OPENBLAS_NUM_THREADS=1
 uv run --locked --python 3.12 python -m autotrack.benchmark city maze fast storm --seeds 201-224 --jobs 8 --csv director.csv
 uv run --locked --python 3.12 python -m autotrack.benchmark city --seeds 201-224 --jobs 8 --sweep --csv sweep.csv
+uv run --locked --python 3.12 python -m autotrack.benchmark city maze fast storm --seeds 201-224 --jobs 8 --placed --csv placed.csv
+uv run --locked --python 3.12 python -m autotrack.benchmark crossing swarm evasive crowd clutter weak glint misaligned outage --seeds 201-212 --jobs 8 --placed --csv placed-others.csv
 ```
+
+The bundled `placed.csv` holds both runs with planned positions. For the corner dishes in the nine other scenarios, leave out `--placed`.
 
 For a quick check, use `--seeds 201 --jobs 1`. Reducing the worker count only changes how many cities run in parallel. Different platforms and numerical libraries can change borderline associations. The raw files make those differences visible at the level of a single city.

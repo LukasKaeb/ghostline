@@ -24,7 +24,7 @@ The replay compares a rotating sweep with autonomous steering and draws the auto
 
 ![City overview with the live track table and the four dish cameras](assets/city.png)
 
-Four dishes sit at the corners of a one-kilometre square. The flight model integrates thrust, rotor lag, attitude, drag and gusts every 10 milliseconds. Each dish takes a scan every quarter second.
+Four dishes sit at the corners of a one-kilometre square. With `--placed` or **Settings → Best dish positions**, they stand [where they see the most](benchmarks.md#what-better-dish-positions-add). The flight model integrates thrust, rotor lag, attitude, drag and gusts every 10 milliseconds. Each dish takes a scan every quarter second.
 
 The white camera drones cruise at roughly 30–60 km/h. Red racing drones can reach 140 km/h. Their streaks cover two seconds of flight. The tracker estimates velocity without knowing the drone type. Turn off **True drones** under **Display** to see how much the system can infer from scans alone.
 
@@ -160,6 +160,7 @@ See [the 2D setup](../autotrack/demo.py) for a complete example using `TrackingS
 | [Sensors](../autotrack/sensors.py), [obstacles](../autotrack/obstacles.py), [calibration](../autotrack/calibration.py) | Measurement models, visibility and bias estimation |
 | [Filter](../autotrack/filter.py), [association](../autotrack/association.py), [tracker](../autotrack/tracker.py) | Cubature Kalman filter, competing assignments and track lifecycle |
 | [System](../autotrack/system.py), [director](../autotrack/director.py) | Scan loop and sensor steering |
+| [Placement](../autotrack/placement.py) | Where the dishes stand |
 | [Returns](../autotrack/returns.py) | Where fast drones turn up again after a gap |
 | [Forecast](../autotrack/forecast.py), [session](../autotrack/session.py) | Per-track inference, delayed evaluation and snapshots |
 | [Viewer](../autotrack/viewer.py), [models](../autotrack/models.py) | Cameras, controls and 3D geometry |

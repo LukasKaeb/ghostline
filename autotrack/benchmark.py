@@ -1,12 +1,13 @@
 """Runs the tracker through every challenge and prints the scores.
 
-uv run python -m autotrack.benchmark [challenge ...] [--seeds 0-7] [--jobs 4]
+uv run python -m autotrack.benchmark [challenge ...] [--seeds 0-7] [--jobs 4] [--placed]
 """
 
 import argparse
 import csv
 import time
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from functools import partial
 from multiprocessing import get_context
 from pathlib import Path
@@ -27,9 +28,9 @@ COLUMNS = {  # name: (heading, format)
 }
 
 
-def run(job: tuple[str, int], director: type[Director] = Director) -> dict:
+def run(job: tuple[str, int], director: type[Director] = Director, placed: bool = False) -> dict:
     challenge, seed = job
-    session, spent = Session(seed, director_type=director, challenge=challenge), []
+    session, spent = Session(seed, director_type=director, challenge=replace(CHALLENGES[challenge], placed=placed)), []
     for _ in range(round(DURATION / DT)):
         start = time.perf_counter()
         snapshot = session.step()
@@ -65,6 +66,7 @@ def main() -> None:
     parser.add_argument("--seeds", default="0-7", help="first-last")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--sweep", action="store_true", help="rotate the dishes at full speed instead of planning scans")
+    parser.add_argument("--placed", action="store_true", help="put the dishes where they see the most, not at the corners")
     parser.add_argument("--csv", type=Path, help="write one row of scores per challenge and seed")
     args = parser.parse_args()
     names = args.challenges or list(CHALLENGES)
@@ -74,9 +76,9 @@ def main() -> None:
         parser.error("the first seed must be less than or equal to the last")
     jobs = [(name, seed) for name in names for seed in seeds]
     with ProcessPoolExecutor(args.jobs, get_context("spawn")) as pool:
-        results = list(pool.map(partial(run, director=Sweep if args.sweep else Director), jobs))
+        results = list(pool.map(partial(run, director=Sweep if args.sweep else Director, placed=args.placed), jobs))
     if args.csv:
-        save_scores(args.csv, jobs, results, "sweep" if args.sweep else "director")
+        save_scores(args.csv, jobs, results, ("sweep" if args.sweep else "director") + args.placed * "-placed")
     print(f"{'':<11}" + "".join(f"{heading:>10}" for heading, _ in COLUMNS.values()))
     for name in names:
         print(row(name, [r for job, r in zip(jobs, results) if job[0] == name]))
