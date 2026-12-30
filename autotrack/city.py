@@ -12,6 +12,7 @@ from scipy.sparse.csgraph import dijkstra
 from .director import Director
 from .filter import Kinematic, Switching, Wandering
 from .flight import CLEARANCE, Drone, FlightSimulation
+from . import prison
 from .guard import GuardFlight
 from .obstacles import Obstacles
 from .placement import place_dishes
@@ -48,6 +49,8 @@ class Challenge:
     flaws: Flaws = Flaws()
     intruders: int = 0
     reach: float = 0.0
+    deliveries: int = 0  # drones that bring parcels to a prison. Then `drones` are the others
+    seconds: float = 70.0  # how long a run takes in the benchmark
 
 
 RACING = {"cruise": (20.0, 40.0), "patience": 6.0, "agility": 14.0}
@@ -65,6 +68,7 @@ CHALLENGES = {
     "misaligned": Challenge("Dishes that point slightly wrong", flaws=Flaws(bias=2.5)),
     "outage": Challenge("Dishes that fail unnoticed", flaws=Flaws(outages=((0, 15, 45), (2, 40, 70)))),
     "guard": Challenge("Guard a building", drones=4, arrivals=1, racing=0.5, placed=True, intruders=6, reach=40),
+    "prison": Challenge("Prison at night", drones=6, arrivals=0, buildings=24, deliveries=4, seconds=120, flaws=Flaws(low=0.4)),
     "storm": Challenge(
         "A bit of everything", drones=8, arrivals=2, formation="pairs", cruise=(12, 20), patience=8,
         flaws=Flaws(pd=0.7, false_alarms=1, bias=1.2, glint=0.05, merge=2, outages=((1, 25, 45),))),
@@ -155,10 +159,7 @@ def add_intruders(drones: list[Drone], rng, buildings: Obstacles, challenge: Cha
         drones.append(drone)
 
 
-def build_city(
-    seed: int, director_type: type[Director] = Director, challenge: str | Challenge = "city",
-) -> tuple[FlightSimulation, TrackingSystem]:
-    rng, c = np.random.default_rng(seed), CHALLENGES.get(challenge, challenge)
+def _city(rng, c: Challenge) -> tuple[Obstacles, list[Drone]]:
     buildings = make_buildings(rng, max(1, c.buildings) if c.intruders else c.buildings, c.building_heights)
     drones = [make_drone(i + 1, rng, buildings, challenge=c) for i in range(c.drones)]
     if c.formation:
@@ -168,25 +169,44 @@ def build_city(
         for i in range(c.arrivals)]
     if c.intruders:
         add_intruders(drones, rng, buildings, c)
-    flight_box = [FLIGHT_BOX[0], [*FLIGHT_BOX[1, :2], c.ceiling]]
+    return buildings, drones
+
+
+def build_city(
+    seed: int, director_type: type[Director] = Director, challenge: str | Challenge = "city",
+) -> tuple[FlightSimulation, TrackingSystem]:
+    rng, c = np.random.default_rng(seed), CHALLENGES.get(challenge, challenge)
+    if c.deliveries:
+        buildings = prison.make_site(rng, c.buildings)
+        drones, wings = prison.make_missions(rng, buildings, c.deliveries, c.drones)
+    else:
+        buildings, drones = _city(rng, c)
+    flight_box = prison.FLIGHT_BOX if c.deliveries else [FLIGHT_BOX[0], [*FLIGHT_BOX[1, :2], c.ceiling]]
     sites = ((0, 0, 0.8), (SIZE, 0, 2.4), (SIZE, SIZE, -2.4), (0, SIZE, -0.8))[: c.dishes]
-    if c.placed or c.intruders:  # they start by looking at the centre
+    height = DISH_HEIGHT
+    if c.deliveries:  # they start by looking away from each other
+        height = prison.MAST
+        sites = [(x, y, np.arctan2(y - SIZE / 2, x - SIZE / 2)) for x, y in prison.SITES[: c.dishes]]
+    elif c.placed or c.intruders:  # they start by looking at the centre
         sites = [(x, y, np.arctan2(SIZE / 2 - y, SIZE / 2 - x))
                  for x, y in place_dishes(c.dishes, buildings, SIZE, DISH_HEIGHT, flight_box)]
     dishes = [
         AngularSensor(
-            (x, y, DISH_HEIGHT), max_range=1300, fov=np.radians(30), range_sigma=3, angle_sigma=np.radians(0.5),
+            (x, y, height), max_range=1300, fov=np.radians(30), range_sigma=3, angle_sigma=np.radians(0.5),
             slew_rate=np.radians(90), pointing=(azimuth, 0.2), pd=0.9, false_alarms=0.3, obstacles=buildings)
         for x, y, azimuth in sites
     ]
-    director = director_type([[0, 0, 0], [SIZE, SIZE, 300]], cells=12, aims=5)
+    top = prison.FLIGHT_BOX[1, 2] if c.deliveries else 300
+    director = director_type([[0, 0, 0], [SIZE, SIZE, top]], cells=12, aims=5)
     # Drones climb slowly. Gusts hardly move them off a straight course, but a turn soon changes all of the velocity.
     speed = (10.0, 10.0, 3.0)
     motion = Switching(Kinematic(3, 0.5, (speed,)), Wandering(3, (7.0, 7.0, 2.0), (speed,), memory=4.0))
     # Beyond 40 m the tracker no longer knows which street the drone is in.
     tracker = Tracker(motion, lost_sigma=40, returns=Returns(buildings, flight_box))
     wind = c.wind * np.array([1, 0.375, 0])
-    if c.intruders:
+    if c.deliveries:
+        sim = prison.PrisonFlight(drones, buildings, flight_box, seed, wind, flaws=c.flaws, wings=wings)
+    elif c.intruders:
         goal = protected(buildings)
         building = np.array([buildings.lo[goal], buildings.hi[goal]])
         sim = GuardFlight(drones, buildings, flight_box, seed=seed, wind=wind, flaws=c.flaws, building=building, reach=c.reach)

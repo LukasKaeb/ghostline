@@ -49,6 +49,15 @@ class FlightForces(NamedTuple):
     wind: np.ndarray  # m/s, including the local gust
 
 
+@dataclass(frozen=True)
+class Leg:
+    """One part of a mission: fly to a place, and stay there for a while."""
+
+    place: np.ndarray
+    hold: float = 0.0  # seconds
+    radius: float = 15.0  # metres at which it has arrived
+
+
 @dataclass
 class Drone(Target):
     cruise: float = 12.0
@@ -65,6 +74,8 @@ class Drone(Target):
     leader: "Drone | None" = None  # keeps formation with this drone instead of flying its own way
     offset: Callable[[float], np.ndarray] | None = None  # its place relative to the leader, by time
     route: list[np.ndarray] = field(default_factory=list)  # fixed waypoints, in flight order
+    legs: list[Leg] = field(default_factory=list)  # the rest of its mission. The last leg never ends
+    arrived: float = np.inf  # when it got to the place of the current leg
 
 
 def rotation_matrix(q: np.ndarray) -> np.ndarray:
@@ -192,7 +203,15 @@ class FlightSimulation(Simulation):
         for step in range(steps):
             now = self.time - dt + step * PHYSICS_DT
             for i, d in enumerate(drones):
-                if d.route:
+                if d.legs:
+                    leg = d.legs[0]
+                    if len(d.legs) > 1 and np.sum((leg.place - p[i]) ** 2) < leg.radius**2:
+                        d.arrived = min(d.arrived, now)
+                    if now - d.arrived >= leg.hold:
+                        d.legs.pop(0)
+                        d.arrived = np.inf
+                    d.waypoint = d.legs[0].place
+                elif d.route:
                     if len(d.route) > 1 and np.sum((d.route[0] - p[i]) ** 2) < 15**2:
                         d.route.pop(0)
                     d.waypoint = d.route[0]

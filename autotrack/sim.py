@@ -28,10 +28,12 @@ class Flaws:
     bias: float = 0.0  # each measurement component of each sensor is off by a fixed error, this many sigmas (typical)
     glint: float = 0.0  # share of detections with GLINT_FACTOR times the usual noise
     merge: float = 0.0  # targets closer than this many sigmas in every component give one detection between them
+    low: float = 0.0  # share of detections that echoes swallow within LOW metres of the ground or a wall
     outages: tuple[tuple[int, float, float], ...] = ()  # (sensor, from, until): it reports nothing, and no fault either
 
 
 GLINT_FACTOR = 6.0
+LOW = 12.0
 
 
 def wander(bounds, turn_rate: float, period: float) -> Callable:
@@ -80,7 +82,13 @@ class Simulation:
         rows = [clutter[real.possible(clutter)] + bias]
         if self.active:
             X = np.array([np.r_[t.position, t.velocity] for t in self.active])
-            Z = real.measure(X[rng.random(len(X)) < real.detection_probability(X)])
+            chance = real.detection_probability(X)
+            if self.flaws.low:
+                near = X[:, 2] < LOW
+                if real.obstacles is not None:
+                    near |= real.obstacles.inflated(LOW).contains(X[:, :3])
+                chance = chance * np.where(near, 1 - self.flaws.low, 1)
+            Z = real.measure(X[rng.random(len(X)) < chance])
             if self.flaws.merge:
                 Z = self._merge(Z, real)
             noise = rng.normal(0, real.sigmas, Z.shape)
