@@ -12,6 +12,7 @@ from autotrack.city import CHALLENGES, DT, FLIGHT_BOX
 from autotrack.demo import Sweep, run
 from autotrack.filter import Belief, correct, project
 from autotrack.flight import Drone, FlightSimulation
+from autotrack.forecast import _AXES, _ORDER, surroundings
 from autotrack.metrics import Metrics
 from autotrack.sensors import wrap
 from autotrack.session import Session
@@ -494,45 +495,75 @@ def test_settings_choose_the_drone_types():
     assert len(snapshot.drones) == 8 and len(snapshot.racing) == 4
 
 
-def test_forecast_ignores_a_single_speed_spike_and_starts_fresh_after_reacquisition(monkeypatch):
-    session = Session(0)
+def test_forecast_recovers_from_a_single_speed_spike_and_starts_fresh_after_reacquisition(monkeypatch):
+    session = Session(0, challenge=replace(CHALLENGES["city"], buildings=0))
     motion = Kinematic(3)
-    position = np.array([300., 500., 150.])
-    track = Track(1, motion.start(position, np.eye(3)), motion, 0)
-    monkeypatch.setattr(session.system, "step", lambda time, scan: [track])
 
-    def forecast(speed):
-        track.belief.x[0, 3] = speed
-        estimate = session.step().tracks[1]
-        return estimate.forecast[-1] - estimate.position
-
-    steps = round(2 / DT)
-    forecast(30)
-    for _ in range(steps):
-        np.testing.assert_allclose(forecast(10), [20, 0, 0])
-    for _ in range(steps):
-        forecast(30)
-    assert forecast(30)[0] < 60
-    track = replace(track)  # a new track inherited the old number
-    np.testing.assert_allclose(forecast(30), [60, 0, 0])
-
-
-def test_forecast_is_the_same_for_identical_estimates_in_different_cities(monkeypatch):
-    a, b = Session(31, challenge="fast"), Session(91, challenge="city")
-    motion = a.system.tracker.motion
-    track = Track(1, motion.start(np.array([300., 500., 150.]), np.eye(3)), motion, 0)
-    for session in (a, b):
+    def fly(speeds, track=None):
+        track = track or Track(1, motion.start(np.array([300., 500., 150.]), np.eye(3)), motion, 0)
         monkeypatch.setattr(session.system, "step", lambda time, scan: [track])
+        ahead = []
+        for speed in speeds:
+            track.belief.x[0, 0] += 10 * DT  # it really flies at 10 m/s
+            track.belief.x[0, 3] = speed
+            track.born, track.last_seen = min(track.born, session.sim.time), session.sim.time + DT
+            estimate = session.step().tracks[1]
+            ahead.append(estimate.forecast[-1] - estimate.position)
+        return np.array(ahead)
 
+    session.restart(0, session.challenge)
+    steady = fly([10] * 24)
+    session.restart(0, session.challenge)
+    spiked = fly([10] * 11 + [30] + [10] * 12)
+    np.testing.assert_array_equal(spiked[:11], steady[:11])
+    assert np.linalg.norm(spiked[-1] - steady[-1]) < 3
+    # The network keeps its state with the track object, so a new track under an old number has none.
+    track = Track(1, motion.start(np.array([300., 500., 150.]), np.eye(3)), motion, 0)
+    session.restart(0, session.challenge)
+    first = fly([10] * 12, track)[0]
+    session.restart(0, session.challenge)
+    np.testing.assert_array_equal(fly([10], replace(track, belief=motion.start(np.array([300., 500., 150.]), np.eye(3))))[0], first)
+
+
+def forecasts_for(session, place, monkeypatch) -> np.ndarray:
+    """The forecasts for a made-up track that turns, whatever the real drones do."""
+    motion = session.system.tracker.motion
+    track = Track(1, motion.start(np.array(place, float), np.eye(3)), motion, 0)
+    monkeypatch.setattr(session.system, "step", lambda time, scan: [track])
+    forecasts = []
     for step in range(12):
         track.belief.x[:, 3:] = [30, step, 0]
         track.belief.x[:, :3] += DT * track.belief.x[:, 3:]
         track.last_seen = (step + 1) * DT
         x = track.x.copy()
-        left, right = a.step(), b.step()
-        np.testing.assert_array_equal(left.tracks[1].forecast, right.tracks[1].forecast)
+        forecasts.append(session.step().tracks[1].forecast)
         np.testing.assert_array_equal(track.x, x)
-    assert not np.array_equal(left.drones[1][0], right.drones[1][0])
+    return np.array(forecasts)
+
+
+def test_forecast_depends_on_the_estimate_and_the_map_only(monkeypatch):
+    """Different drones, wind and readings above the same buildings must not matter. The buildings must."""
+    a, b = Session(31, challenge="fast"), Session(91, challenge="city")
+    c = Session(91, challenge="city")
+    b.sim.obstacles = a.sim.obstacles
+    left, right, other = (forecasts_for(session, (300, 500, 60), monkeypatch) for session in (a, b, c))
+    np.testing.assert_array_equal(left, right)
+    assert a.sim.active[0].position[0] != b.sim.active[0].position[0]
+    assert not np.array_equal(right, other)
+
+
+def test_forecast_turns_with_the_city():
+    """A rotated or mirrored city gives the rotated or mirrored inputs, so training on one covers all eight."""
+    rng = np.random.default_rng(0)
+    box = np.array([[-420, -420, 40], [420, 420, 240]], float)
+    lo = np.c_[rng.uniform(-400, 300, (11, 2)), np.zeros(11)]
+    hi = lo + np.c_[rng.uniform(60, 100, (11, 2)), rng.uniform(90, 250, 11)]
+    p, v = rng.uniform(*box, (50, 3)), rng.normal(0, 20, (50, 3))
+    plain = surroundings(p, v, Obstacles(lo, hi), box)
+    for axes, order in zip(_AXES.astype(float), _ORDER):
+        corners = np.sort([lo @ axes, hi @ axes], axis=0)
+        turned = surroundings(p @ axes, v @ axes, Obstacles(*corners), box)
+        np.testing.assert_allclose(turned, plain[:, order], atol=1e-5)
 
 
 def test_forecast_is_scored_against_the_original_drone_even_after_track_loss(monkeypatch):

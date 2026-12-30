@@ -1,137 +1,151 @@
-"""Refit the viewer forecast on Apple silicon with 'uv run --with mlx==0.33.0 python scripts/train_forecast.py'."""
+"""Refit the viewer forecast from simulated flights. Overwrites autotrack/forecast.npz unless --out says otherwise.
 
-from concurrent.futures import ProcessPoolExecutor
-from dataclasses import replace
-from functools import partial
+uv run python scripts/forecast_data.py flights
+uv run python scripts/forecast_data.py checks --first 500 --modes fast city maze storm --runs 96
+uv run --with torch python scripts/train_forecast.py flights checks
+"""
+
+import argparse
 from pathlib import Path
 
 import numpy as np
+import torch
+from torch import nn
 
-from autotrack.city import CHALLENGES, DT, build_city
-from autotrack.forecast import FORECAST_STEPS, FlightForecast
-from autotrack.metrics import Metrics
+from autotrack.forecast import _AXES, _ORDER, FORECAST_SECONDS, FORECAST_STEPS
 
-RUNS = (
-    [("fast", i) for i in (*range(16), *range(21, 41), *range(53, 87))]
-    + [(mode, i) for mode in ("city", "mix") for i in range(16, 19)]
-    + [(mode, 16) for mode in ("swarm", "crossing", "evasive")]
-)
+VECTORS = 12  # the first inputs are vectors, the last ones the surroundings, and plain numbers are in between
+HORIZONS = np.arange(1, FORECAST_SECONDS + 1)[:, None]
+SCANS = np.arange(1, FORECAST_SECONDS + 1) * FORECAST_STEPS // FORECAST_SECONDS
 
 
-def examples(job):
-    mode, seed = job
-    challenge = replace(CHALLENGES["city"], racing=0.5) if mode == "mix" else mode
-    sim, system = build_city(seed, challenge=challenge)
-    centre = sim.flight_box.mean(axis=0)
-    scores = Metrics(match_distance=30)
-    truth, sequences, active = [], [], {}
-    for step in range(round(70 / DT)):
-        sim.advance(DT)
-        tracks = system.step(sim.time, sim.scan)
-        truth.append({d.id: d.position.copy() for d in sim.active})
-        matched = scores.add(truth[-1], {t.id: t.position for t in tracks})
-        labels = {t: d for d, t in matched.items()}
-        active = {t: active[t] for t in tracks if t in active}
-        for t in tracks:
-            if t not in active:
-                sequences.append([])
-                active[t] = FlightForecast(), sequences[-1]
-            history, rows = active[t]
-            vectors, scalars = history.observe(t, centre, sim.time)
-            rows.append((np.concatenate((vectors.ravel(), scalars)), step, labels.get(t.id), t.x))
+class Model(nn.Module):
+    def __init__(self, inputs: int, hidden: int):
+        super().__init__()
+        self.r = nn.GRU(inputs, hidden, batch_first=True)
+        self.d = nn.Linear(inputs + hidden, hidden)
+        self.o = nn.Linear(hidden, 3 * FORECAST_SECONDS)
 
-    # Unmatched observations stay in the input history. Only the loss needs an origin match.
-    features, targets, ages = [], [], []
-    for rows in sequences:
-        for age, (x, i, drone, state) in enumerate(rows):
-            features.append(x)
-            ages.append(age)
-            target = np.full((2, 3), np.nan)
-            if i + FORECAST_STEPS < len(truth) and drone in truth[i + FORECAST_STEPS]:
-                for j, seconds in enumerate((1, 2)):
-                    end = truth[i + round(seconds / DT)][drone]
-                    target[j] = (end - state[:3] - seconds * state[3:]) / (10 * seconds)
-            targets.append(target)
-    return np.array(features, np.float32), np.array(targets, np.float32), np.array(ages)
+    def forward(self, x):
+        state = torch.cat((x, self.r(x)[0]), dim=-1)
+        return self.o(nn.functional.silu(self.d(state))).unflatten(-1, (FORECAST_SECONDS, 3))
+
+    def arrays(self) -> dict[str, np.ndarray]:
+        """The names and layout that autotrack.forecast reads."""
+        w = {name: value.detach().cpu().numpy() for name, value in self.state_dict().items()}
+        size = self.r.hidden_size
+        first, second = w["r.bias_ih_l0"].copy(), w["r.bias_hh_l0"]
+        first[: 2 * size] += second[: 2 * size]
+        return {
+            "r.Wx": w["r.weight_ih_l0"], "r.Wh": w["r.weight_hh_l0"], "r.b": first, "r.bhn": second[2 * size:],
+            **{name: w[name] for name in ("d.weight", "d.bias", "o.weight", "o.bias")}}
 
 
-def train(features, targets, ages):
-    import mlx.core as mx
-    import mlx.nn as nn
-    import mlx.optimizers as optim
-    from mlx.utils import tree_flatten
+def load(folder: Path) -> tuple[list[tuple[np.ndarray, np.ndarray]], list[tuple[str, int]]]:
+    """Inputs and targets of every track, and the run it belongs to. Targets are offsets from constant velocity."""
+    tracks, runs = [], []
+    for file in sorted(folder.glob("*.npz")):
+        with np.load(file) as archive:
+            run = dict(archive)
+        position, velocity = run["state"][:, None, :3], run["state"][:, None, 3:]
+        target = (run["future"][:, SCANS] - position - HORIZONS * velocity) / (10 * HORIZONS)
+        target[~np.isfinite(target).all(axis=(1, 2))] = np.nan
+        for sequence in np.unique(run["sequence"]):
+            rows = run["sequence"] == sequence
+            tracks.append((run["features"][rows].clip(-4, 4), target[rows].astype(np.float32)))
+            runs.append((str(run["mode"]), int(run["seed"])))
+    return tracks, runs
 
-    class Model(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.r = nn.GRU(features.shape[1], 64)
-            self.d = nn.Linear(features.shape[1] + 64, 64)
-            self.o = nn.Linear(64, 6)
 
-        def __call__(self, x):
-            state = mx.concatenate((x, self.r(x)), axis=-1)
-            return self.o(nn.silu(self.d(state))).reshape(*x.shape[:2], 2, 3)
+class Tracks:
+    """All tracks on the device, so that a batch costs no time on the processor."""
 
-    def loss(model, x, y, mask, axes):
-        # Rotate and reflect complete sequences, preserving vertical motion and scalar features.
-        vectors = (x[..., :30].reshape(batch, -1, 3) @ axes).reshape(batch, length, 30)
-        x = mx.concatenate((vectors, x[..., 30:]), axis=-1)
-        y = (y.reshape(batch, -1, 3) @ axes).reshape(y.shape)
-        errors = mx.sqrt(0.0025 + mx.sum((model(x) - y) ** 2, axis=-1))
-        return mx.sum(errors * mask[..., None]) / (2 * mx.sum(mask))
+    def __init__(self, tracks, device):
+        self.lengths = np.array([len(x) for x, _ in tracks])
+        self.length = torch.tensor(self.lengths, device=device)
+        self.start = torch.cumsum(self.length, 0) - self.length
+        self.x, self.y = (torch.from_numpy(np.concatenate(part)).to(device) for part in zip(*tracks))
 
-    mx.random.seed(0)
-    rng = np.random.default_rng(0)
-    model = Model()
-    optimizer = optim.AdamW(learning_rate=0.005, weight_decay=0.025)
-    grad = nn.value_and_grad(model, loss)
-    state = [model.state, optimizer.state]
+    def batch(self, chosen: np.ndarray):
+        """Padded inputs and targets of some tracks."""
+        i = torch.from_numpy(chosen).to(self.x.device)
+        scan = torch.arange(int(self.lengths[chosen].max()), device=self.x.device)
+        inside = scan < self.length[i, None]
+        rows = self.start[i, None] + torch.where(inside, scan, 0)
+        return self.x[rows] * inside[..., None], torch.where(inside[..., None, None], self.y[rows], torch.nan)
 
-    @partial(mx.compile, inputs=state, outputs=state)
-    def update(x, y, mask, axes):
-        value, gradients = grad(model, x, y, mask, axes)
-        optimizer.update(model, gradients)
-        return value
 
-    x = mx.array(features.clip(-4, 4))
-    y = mx.array(np.nan_to_num(targets))
-    valid = np.isfinite(targets).all(axis=(1, 2))
-    batch, length = 96, 48
-    starts = np.flatnonzero(ages == 0)
-    ends = np.r_[starts[1:], len(ages)]
-    for epoch in range(80):
-        if epoch in (48, 72):
-            optimizer.learning_rate *= 0.33
-        # Vary the window boundaries. Mid-track windows need a short history before scoring.
-        offsets = rng.integers(12, 36, len(starts))
-        windows = list(zip(starts, ends))
-        windows.extend((i, end) for start, end in zip(starts + offsets, ends)
-                       for i in range(start, end - 12, length // 2))
-        rng.shuffle(windows)
-        for j in range(0, len(windows) - batch + 1, batch):
-            begin, end = np.array(windows[j:j + batch]).T
-            indices = begin[:, None] + np.arange(length)
-            inside = indices < end[:, None]
-            indices = np.minimum(indices, end[:, None] - 1)
-            ready = (ages[begin, None] == 0) | (np.arange(length) >= 12)
-            mask = inside & ready & valid[indices]
-            if not mask.any():
-                continue
-            angle = rng.uniform(0, 2 * np.pi, batch)
-            c, s, sign = np.cos(angle), np.sin(angle), rng.choice([-1, 1], batch)
-            z = np.zeros(batch)
-            axes = np.array([[c, -s * sign, z], [s, c * sign, z], [z, z, z + 1]], np.float32)
-            ix = mx.array(indices.astype(np.int32))
-            value = update(x[ix], y[ix], mx.array(mask), mx.array(axes.transpose(2, 0, 1)))
-            mx.async_eval(state, value)
-        if epoch % 10 == 9:
-            print(f"Epoch {epoch + 1}, batch loss {float(value):.3f}", flush=True)
+def turn(x, axes, order):
+    """Turn or mirror the whole city."""
+    vectors, rest = x[..., :3 * VECTORS], x[..., 3 * VECTORS:]
+    numbers, around = rest[..., :-len(order)], rest[..., -len(order):]
+    vectors = (vectors.unflatten(-1, (VECTORS, 3)) @ axes).flatten(-2)
+    return torch.cat((vectors, numbers, around[..., order]), dim=-1)
 
-    return {key: np.array(value) for key, value in tree_flatten(model.parameters())}
+
+@torch.no_grad()
+def check(model, tracks: Tracks, runs, symmetries) -> dict[str, float]:
+    """Mean distance after two seconds, in metres. Every run counts the same, as in the benchmark."""
+    errors: dict = {run: [] for run in runs}
+    by_length = np.argsort(tracks.lengths)
+    for i in range(0, len(runs), 128):
+        chosen = by_length[i:i + 128]
+        x, y = tracks.batch(chosen)
+        guess = sum(model(turn(x, axes, order)) @ axes.T for axes, order in symmetries) / len(symmetries)
+        distance = 10 * FORECAST_SECONDS * (guess - y)[:, :, -1].norm(dim=-1).cpu().numpy()
+        for j, row in zip(chosen, distance):
+            errors[runs[j]].extend(row[np.isfinite(row)])
+    means = {run: np.mean(e) for run, e in errors.items() if e}
+    return {mode: round(float(np.mean([e for (m, _), e in means.items() if m == mode])), 2)
+            for mode in sorted({m for m, _ in means})}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("flights", type=Path)
+    parser.add_argument("checks", type=Path, help="flights that only measure progress")
+    parser.add_argument("--hidden", type=int, default=128)
+    parser.add_argument("--steps", type=int, default=25000)
+    parser.add_argument("--batch", type=int, default=32)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "autotrack" / "forecast.npz")
+    args = parser.parse_args()
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    torch.manual_seed(args.seed)
+    rng = np.random.default_rng(args.seed)
+
+    tracks, runs = load(args.flights)
+    check_tracks, check_runs = load(args.checks)
+    if set(runs) & set(check_runs):
+        parser.error("both folders contain the same run")
+    tracks = [t for t in tracks if np.isfinite(t[1]).any()]
+    tracks, checks = Tracks(tracks, device), Tracks(check_tracks, device)
+    lengths = tracks.lengths
+    print(f"{len(set(runs))} runs, {len(lengths)} tracks, {lengths.sum()} scans", flush=True)
+    symmetries = [(torch.tensor(axes, device=device), torch.tensor(order, device=device)) for axes, order in zip(_AXES, _ORDER)]
+    model = Model(tracks.x.shape[1], args.hidden).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.003, weight_decay=0.02)
+    schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, 0.003, total_steps=args.steps, pct_start=0.1)
+    batches: list[np.ndarray] = []
+    for step in range(1, args.steps + 1):
+        if not batches:  # one pass over all tracks, with similar lengths together
+            order = np.argsort(lengths + rng.uniform(0, 25, len(lengths)))
+            batches = [order[i:i + args.batch] for i in range(0, len(order), args.batch)]
+            rng.shuffle(batches)
+        x, y = tracks.batch(batches.pop())
+        axes, order = symmetries[rng.integers(len(symmetries))]
+        known = torch.isfinite(y[:, :, -1, 0])
+        miss = model(turn(x, axes, order)) - torch.nan_to_num(y) @ axes
+        loss = torch.sqrt(0.0025 + miss.square().sum(-1))[known].mean()
+        optimizer.zero_grad()
+        loss.backward()
+        nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
+        schedule.step()
+        if step % (args.steps // 5) == 0:
+            print(f"Step {step}, metres after two seconds: {check(model, checks, check_runs, symmetries)}", flush=True)
+    np.savez(args.out, **model.arrays())
 
 
 if __name__ == "__main__":
-    with ProcessPoolExecutor(4) as pool:
-        data = list(pool.map(examples, RUNS))
-    weights = train(*(np.concatenate(parts) for parts in zip(*data)))
-    np.savez(Path(__file__).resolve().parents[1] / "autotrack" / "forecast.npz", **weights)
+    main()

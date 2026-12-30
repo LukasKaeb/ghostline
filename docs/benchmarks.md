@@ -20,12 +20,18 @@ Each row averages 24 runs. Each run lasts 70 simulated seconds with 280 scans pe
 
 | Scenario | Coverage | IDF1 | Position RMSE | 2 s mean error | Forecasts scored | Same ID after cover |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Standard city | 90.0% | 0.933 | 4.85 m | 7.67 m | 42,286 | 83 / 90 |
-| Low flight in a maze | 65.6% | 0.739 | 6.24 m | 9.12 m | 30,799 | 76 / 98 |
-| Racing | 84.8% | 0.798 | 6.89 m | 21.03 m | 39,806 | 143 / 218 |
-| Combined faults | 82.9% | 0.793 | 7.93 m | 17.63 m | 49,667 | 40 / 106 |
+| Standard city | 90.0% | 0.933 | 4.85 m | 5.92 m | 42,286 | 83 / 90 |
+| Low flight in a maze | 65.6% | 0.739 | 6.24 m | 6.94 m | 30,799 | 76 / 98 |
+| Racing | 84.8% | 0.798 | 6.89 m | 19.88 m | 39,806 | 143 / 218 |
+| Combined faults | 82.9% | 0.793 | 7.93 m | 15.80 m | 49,667 | 40 / 106 |
 
-The maze hides enough drones that the tracker has fewer matches to forecast from. Its 9.12 m forecast error describes only those matches. Racing produces more matches but larger errors when a drone turns unexpectedly. In the combined faults scenario, the tracker can often estimate a position while losing the identity of the drone behind it.
+The maze hides enough drones that the tracker has fewer matches to forecast from. Its 6.94 m forecast error describes only those matches. Racing produces more matches but larger errors when a drone turns unexpectedly. In the combined faults scenario, the tracker can often estimate a position while losing the identity of the drone behind it.
+
+### What the learned forecast adds
+
+![Forecast errors before and after, for one maze flight and as the mean of 24 cities per scenario](assets/forecast.svg)
+
+Both versions received identical tracks, so only the forecast differs. The mean error fell by 23% in the standard city, 24% in the maze, 10% with combined faults and 5% in racing, and it fell on every seed. The flight on the left is maze city 203, drone 1. It was picked because its gain is close to the maze average, and it shows one forecast per second.
 
 ### How to read the scores
 
@@ -38,7 +44,7 @@ The maze hides enough drones that the tracker has fewer matches to forecast from
 
 ## Reproduce the results
 
-The reference runs use Python 3.12.3 on Linux x86-64, NumPy 2.5.5 and SciPy 1.18.1 from the [lockfile](../uv.lock). Seeds 201–224 are outside the 79 simulations in the [training list](../scripts/train_forecast.py). All measurements are from simulation. The benchmark never supplies future observations, true positions or flight plans to the forecaster.
+The reference runs use Python 3.12.3 on Linux x86-64, NumPy 2.5.5 and SciPy 1.18.1 from the [lockfile](../uv.lock). Seeds 201–224 are outside the [training flights](../scripts/forecast_data.py), which start at seed 1000, and the flights that selected the network, seeds 500–595. All measurements are from simulation. The benchmark never supplies future observations, true positions or flight plans to the forecaster.
 
 From the repository root, run the following commands. The CSVs are written to the current directory so the reference files stay intact.
 
