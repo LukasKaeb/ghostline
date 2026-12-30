@@ -22,8 +22,8 @@ Each row averages 24 runs. Each run lasts 70 simulated seconds with 280 scans pe
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Standard city | 90.0% | 0.933 | 4.85 m | 5.79 m | 42,286 | 83 / 90 |
 | Low flight in a maze | 65.6% | 0.739 | 6.24 m | 6.87 m | 30,799 | 76 / 98 |
-| Racing | 84.8% | 0.798 | 6.89 m | 19.77 m | 39,806 | 143 / 218 |
-| Combined faults | 82.9% | 0.793 | 7.93 m | 15.69 m | 49,667 | 40 / 106 |
+| Racing | 85.0% | 0.823 | 6.89 m | 19.73 m | 39,913 | 161 / 218 |
+| Combined faults | 82.9% | 0.791 | 7.93 m | 15.68 m | 49,663 | 40 / 106 |
 
 The maze hides enough drones that the tracker has fewer matches to forecast from. Its 6.87 m forecast error describes only those matches. Racing produces more matches but larger errors when a drone turns unexpectedly. In the combined faults scenario, the tracker can often estimate a position while losing the identity of the drone behind it.
 
@@ -31,7 +31,7 @@ The maze hides enough drones that the tracker has fewer matches to forecast from
 
 ![Forecast errors before and after, for one maze flight and as the mean of 24 cities per scenario](assets/forecast.svg)
 
-Both versions received identical tracks, so only the forecast differs. The mean error fell by 25% in the standard city and in the maze, 11% with combined faults and 6% in racing. The flight on the left is maze city 203, drone 1. It was picked because its gain is close to the maze average, and it shows one forecast per second.
+Both versions received identical tracks, from before the tracker learned where drones return, so only the forecast differs. The mean error fell by 25% in the standard city and in the maze, 11% with combined faults and 6% in racing. The flight on the left is maze city 203, drone 1. It was picked because its gain is close to the maze average, and it shows one forecast per second.
 
 The forecast also states where else the drone may be. The first version of the map-aware network still used the motion model's ellipse. The current one predicts three paths with probabilities. This table shows how many drones ended up inside the stated regions, on the same tracks:
 
@@ -43,6 +43,21 @@ The forecast also states where else the drone may be. The first version of the m
 | Combined faults | 85% | 88% | 54% | 47% |
 
 The ellipse was far too wide in calm flight and too narrow in racing. The paths gave the real positions a higher average log likelihood in all 96 runs.
+
+### What the learned returns add
+
+When a new track is confirmed, the tracker asks whether it continues a lost one. A [network](../autotrack/returns.py) now judges how likely a fast drone is to turn up there after such a gap. It replaces the motion model's answer for drones that have flown at least 22 m/s.
+
+The first version judged every drone. On seeds 201–224 it helped in racing, but lost 28 IDs in the maze instead of 22. The speed limit was chosen after that result, so these seeds no longer test it independently. Both trackers therefore also flew cities that had played no part before:
+
+| Scenario | Seeds | IDs lost before | IDs lost now | IDF1 before | IDF1 now |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Racing | 225–248 | 98 / 219 | 84 / 218 | 0.749 | 0.764 |
+| Combined faults | 225–248 | 70 / 118 | 71 / 118 | 0.741 | 0.741 |
+| Standard city, maze | 225–248 | 30 / 157 | 30 / 157 | unchanged | unchanged |
+| The nine other scenarios | 225–236 | 105 / 400 | 105 / 400 | unchanged | unchanged |
+
+On seeds 201–224 the racing IDF1 rose in 17 cities and fell in one. With combined faults it slipped from 0.793 to 0.791.
 
 ### How to read the scores
 
@@ -56,7 +71,7 @@ The ellipse was far too wide in calm flight and too narrow in racing. The paths 
 
 ## Reproduce the results
 
-The reference runs use Python 3.12.3 on Linux x86-64, NumPy 2.5.5 and SciPy 1.18.1 from the [lockfile](../uv.lock). Seeds 201–224 are outside the [training flights](../scripts/forecast_data.py), which start at seed 1000, and the flights that selected the network, seeds 500–595. All measurements are from simulation. The benchmark never supplies future observations, true positions or flight plans to the forecaster.
+The reference runs use Python 3.12.3 on Linux x86-64, NumPy 2.5.5 and SciPy 1.18.1 from the [lockfile](../uv.lock). Seeds 201–224 are outside the [training flights](../scripts/forecast_data.py), which start at seed 1000, and the flights that selected the networks, seeds 500–669. All measurements are from simulation. The benchmark never supplies future observations, true positions or flight plans to the forecaster.
 
 From the repository root, run the following commands. The CSVs are written to the current directory so the reference files stay intact.
 
