@@ -68,6 +68,9 @@ RATES = {
 }
 PRIOR = np.array([1 - BROKEN, BROKEN, 1 - IMPOSTOR, IMPOSTOR]) * [0.6, 0.6, 0.4, 0.4]
 RADIUS = 30.0
+# The log odds that make a track a threat. Far from the building there is time to
+# ask again, so it takes 99%. Just before it arrives, 73% is enough.
+CERTAIN, RUSH = 5.0, 4.0
 
 
 def distance(position, building):
@@ -261,7 +264,10 @@ class Guard:
             if self.policy != "replies":
                 odds += e.behaviour(track, self.building, danger)
             hostile = float(expit(odds))
-            verdict = "threat" if hostile >= 0.96 else "friend" if hostile <= 0.10 else "unknown"
+            limit = CERTAIN - RUSH * danger**2 if self.policy != "replies" else np.log(0.96 / 0.04)
+            # Only a drone that is seen right now can be taken out.
+            threat = odds >= limit and track.unseen == 0
+            verdict = "threat" if threat else "friend" if hostile <= 0.10 else "unknown"
             if verdict != "unknown" and not e.decided:
                 self.decisions.append(time - e.first)
                 e.decided = True

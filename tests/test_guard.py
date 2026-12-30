@@ -127,3 +127,32 @@ def test_guard_benchmark_only_extends_guard_csv(tmp_path, monkeypatch):
     benchmark.save_scores(path, [("city", 800)], [{}], "director")
     with path.open() as file:
         assert set(benchmark.GUARD_COLUMNS).isdisjoint(csv.DictReader(file).fieldnames)
+
+
+def test_a_threat_needs_less_certainty_when_it_is_about_to_arrive(monkeypatch):
+    guard = Guard(np.array([[100, -20, 0], [130, 20, 100]]), 20)
+    p = np.array([30., 0, 50])
+    points = p + np.array([[[15., 0, 0], [30, 0, 0]]])
+    view = TrackView(p, points[0, 0] - p, np.eye(3), 1, (), frozenset(), 0,
+                     points[0], Paths(np.ones(1), points, np.tile(np.eye(3), (1, 2, 1, 1))))
+    monkeypatch.setattr(Evidence, "behaviour", lambda *args: 2.5)  # it adds to even odds before any reply
+    guard.evidence = {id: Evidence(0, p, np.full(4, 0.25)) for id in (1, 2, 3)}
+    away = replace(view, paths=Paths(np.ones(1), 2 * p - points, view.paths.covs))
+    seen = guard.assess(1, {1: view, 2: away, 3: replace(view, unseen=0.25)})
+    assert seen[1].hostile == seen[2].hostile == seen[3].hostile == pytest.approx(0.924, abs=0.001)
+    assert seen[1].danger > 0.99 and seen[2].danger < 0.01
+    assert [seen[i].verdict for i in (1, 2, 3)] == ["threat", "unknown", "unknown"]
+
+
+def test_every_intruder_is_counted_once():
+    s = Session(5, challenge="guard")
+    for _ in range(280):
+        guard = s.step().guard
+    stopped = {r.drone for r in guard.removals if r.drone in guard.intruders}
+    through = {drone for _, drone in guard.breaches}
+    assert stopped | through == guard.intruders and not stopped & through
+    friends = [r.drone for r in guard.removals if r.friend]
+    assert (guard.scores["stopped"], guard.scores["breaches"]) == (len(stopped), len(through))
+    assert guard.scores["friends_removed"] == len(friends) and not guard.intruders & set(friends)
+    for r in guard.removals:
+        assert (r.warning > 0) == (r.drone in guard.intruders)
