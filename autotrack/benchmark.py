@@ -26,11 +26,19 @@ COLUMNS = {  # name: (heading, format)
     "false_rate": ("false", "{:.1%}"), "switches": ("switches", "{:.2f}"), "identity": ("identity", "{:.3f}"),
     "honest": ("honest", "{:.1%}"), "held": ("held", "{:.0f}"), "lost": ("lost", "{:.0f}"), "ms": ("ms/step", "{:.0f}"),
 }
+GUARD_COLUMNS = {
+    "stopped": ("stopped", "{:.2f}"), "breaches": ("breaches", "{:.2f}"),
+    "friends_removed": ("friends", "{:.2f}"), "empty_removals": ("empty", "{:.2f}"),
+    "warning": ("warning s", "{:.2f}"), "decision": ("decide s", "{:.2f}"),
+}
 
 
-def run(job: tuple[str, int], director: type[Director] = Director, placed: bool = False) -> dict:
+def run(job: tuple[str, int], director: type[Director] = Director, placed: bool = False, guard_policy="full") -> dict:
     challenge, seed = job
-    session, spent = Session(seed, director_type=director, challenge=replace(CHALLENGES[challenge], placed=placed)), []
+    setup = CHALLENGES[challenge]
+    session, spent = Session(seed, director_type=director, challenge=replace(setup, placed=placed or setup.placed)), []
+    if session.guard:
+        session.guard.policy = guard_policy
     for _ in range(round(DURATION / DT)):
         start = time.perf_counter()
         snapshot = session.step()
@@ -38,26 +46,31 @@ def run(job: tuple[str, int], director: type[Director] = Director, placed: bool 
     drones = session.metrics.truths * DT / 60  # drone minutes
     return {
         **snapshot.scores, "switches": snapshot.scores["id_switches"] / drones,
-        "held": snapshot.held, "lost": snapshot.lost, "ms": 1000 * np.median(spent)}
+        "held": snapshot.held, "lost": snapshot.lost, "ms": 1000 * np.median(spent),
+        **(snapshot.guard.scores if snapshot.guard else {})}
 
 
 def row(name: str, results: list[dict]) -> str:
     """Means over the runs, but totals for held and lost."""
     cells = []
-    for key, (_, form) in COLUMNS.items():
+    columns = COLUMNS | GUARD_COLUMNS if name == "guard" else COLUMNS
+    for key, (_, form) in columns.items():
         values = [r.get(key, np.nan) for r in results]
         cells.append(form.format(np.sum(values) if key in ("held", "lost") else np.nanmean(values)))
     return f"{name:<11}" + "".join(f"{c:>10}" for c in cells)
 
 
-def save_scores(path: Path, jobs: list[tuple[str, int]], results: list[dict], policy: str) -> None:
+def save_scores(path: Path, jobs: list[tuple[str, int]], results: list[dict], policy: str, guard_policy="full") -> None:
     """Keep the per-city scores, omitting machine-dependent timings."""
     fields = ["challenge", "seed", "policy", *(key for key in COLUMNS if key != "ms"), "forecast_count"]
+    if any(name == "guard" for name, _ in jobs):
+        fields.extend(GUARD_COLUMNS)
     with path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fields, extrasaction="ignore", lineterminator="\n")
         writer.writeheader()
         for (challenge, seed), scores in zip(jobs, results, strict=True):
-            writer.writerow(dict(challenge=challenge, seed=seed, policy=policy, **scores))
+            label = policy + "-" + guard_policy if challenge == "guard" else policy
+            writer.writerow(dict(challenge=challenge, seed=seed, policy=label, **scores))
 
 
 def main() -> None:
@@ -67,6 +80,8 @@ def main() -> None:
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--sweep", action="store_true", help="rotate the dishes at full speed instead of planning scans")
     parser.add_argument("--placed", action="store_true", help="put the dishes where they see the most, not at the corners")
+    parser.add_argument("--guard-policy", choices=["full", "behaviour", "replies"], default="full",
+                        help="guard only: all evidence, never ask, or replies alone without priority")
     parser.add_argument("--csv", type=Path, help="write one row of scores per challenge and seed")
     args = parser.parse_args()
     names = args.challenges or list(CHALLENGES)
@@ -76,10 +91,13 @@ def main() -> None:
         parser.error("the first seed must be less than or equal to the last")
     jobs = [(name, seed) for name in names for seed in seeds]
     with ProcessPoolExecutor(args.jobs, get_context("spawn")) as pool:
-        results = list(pool.map(partial(run, director=Sweep if args.sweep else Director, placed=args.placed), jobs))
+        score = partial(run, director=Sweep if args.sweep else Director, placed=args.placed, guard_policy=args.guard_policy)
+        results = list(pool.map(score, jobs))
     if args.csv:
-        save_scores(args.csv, jobs, results, ("sweep" if args.sweep else "director") + args.placed * "-placed")
-    print(f"{'':<11}" + "".join(f"{heading:>10}" for heading, _ in COLUMNS.values()))
+        policy = ("sweep" if args.sweep else "director") + args.placed * "-placed"
+        save_scores(args.csv, jobs, results, policy, args.guard_policy)
+    columns = COLUMNS | GUARD_COLUMNS if "guard" in names else COLUMNS
+    print(f"{'':<11}" + "".join(f"{heading:>10}" for heading, _ in columns.values()))
     for name in names:
         print(row(name, [r for job, r in zip(jobs, results) if job[0] == name]))
     if len(names) > 1:

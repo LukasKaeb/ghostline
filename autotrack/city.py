@@ -7,10 +7,12 @@ from dataclasses import dataclass
 from math import floor
 
 import numpy as np
+from scipy.sparse.csgraph import dijkstra
 
 from .director import Director
 from .filter import Kinematic, Switching, Wandering
 from .flight import CLEARANCE, Drone, FlightSimulation
+from .guard import GuardFlight
 from .obstacles import Obstacles
 from .placement import place_dishes
 from .returns import Returns
@@ -44,6 +46,8 @@ class Challenge:
     dishes: int = 4
     placed: bool = False  # the dishes stand where they see the most, and not at the corners
     flaws: Flaws = Flaws()
+    intruders: int = 0
+    reach: float = 0.0
 
 
 RACING = {"cruise": (20.0, 40.0), "patience": 6.0, "agility": 14.0}
@@ -60,6 +64,7 @@ CHALLENGES = {
     "glint": Challenge("Every seventh reading is far off", flaws=Flaws(glint=0.15)),
     "misaligned": Challenge("Dishes that point slightly wrong", flaws=Flaws(bias=2.5)),
     "outage": Challenge("Dishes that fail unnoticed", flaws=Flaws(outages=((0, 15, 45), (2, 40, 70)))),
+    "guard": Challenge("Guard a building", drones=4, arrivals=1, racing=0.5, placed=True, intruders=6, reach=40),
     "storm": Challenge(
         "A bit of everything", drones=8, arrivals=2, formation="pairs", cruise=(12, 20), patience=8,
         flaws=Flaws(pd=0.7, false_alarms=1, bias=1.2, glint=0.05, merge=2, outages=((1, 25, 45),))),
@@ -117,20 +122,55 @@ def form_up(drones: list[Drone], formation: str, rng) -> None:
         drone.position = leader.position + offset(0.0)
 
 
+def protected(buildings: Obstacles) -> int:
+    centres = (buildings.lo[:, :2] + buildings.hi[:, :2]) / 2
+    return int(np.argmin(np.linalg.norm(centres - SIZE / 2, axis=1)))
+
+
+def add_intruders(drones: list[Drone], rng, buildings: Obstacles, challenge: Challenge) -> None:
+    """Route incoming drones through the street intersections to the central building."""
+    goal = protected(buildings)
+    centre = (buildings.lo[goal] + buildings.hi[goal]) / 2
+    others = np.arange(len(buildings.lo)) != goal
+    walls = Obstacles(buildings.lo[others], buildings.hi[others]).inflated(CLEARANCE)
+    streets = np.arange(100, SIZE, 200)
+    corners = np.stack(np.meshgrid(streets, streets), axis=-1).reshape(-1, 2)
+    for i in range(challenge.intruders):
+        drone = make_drone(len(drones) + 1, rng, buildings, arriving=True, challenge=challenge, racing=True)
+        # Some stay low, others approach just above the roof line.
+        z = rng.uniform(FLIGHT_BOX[0, 2] + 5, min(challenge.ceiling, buildings.hi[goal, 2] + 20))
+        drone.position[2] = z
+        points = np.vstack([drone.position, np.c_[corners, np.full(len(corners), z)], [*centre[:2], z]])
+        distances = np.linalg.norm(points[:, None] - points, axis=2)
+        clear = np.array([walls.clear(p, points) for p in points])
+        length, previous = dijkstra(distances * clear, indices=0, return_predecessors=True)
+        j = len(points) - 1
+        while j:
+            drone.route.insert(0, points[j])
+            j = previous[j]
+        # Spread arrivals through the run, leaving time to brake at corners.
+        drone.cruise = max(rng.uniform(15, 34), length[-1] / 48)
+        travel = length[-1] / drone.cruise + 3 * (len(drone.route) - 1)
+        drone.start = max(0, 27 + 37 * i / max(1, challenge.intruders - 1) - travel)
+        drones.append(drone)
+
+
 def build_city(
     seed: int, director_type: type[Director] = Director, challenge: str | Challenge = "city",
 ) -> tuple[FlightSimulation, TrackingSystem]:
     rng, c = np.random.default_rng(seed), CHALLENGES.get(challenge, challenge)
-    buildings = make_buildings(rng, c.buildings, c.building_heights)
+    buildings = make_buildings(rng, max(1, c.buildings) if c.intruders else c.buildings, c.building_heights)
     drones = [make_drone(i + 1, rng, buildings, challenge=c) for i in range(c.drones)]
     if c.formation:
         form_up(drones, c.formation, rng)
     drones += [
         make_drone(c.drones + 1 + i, rng, buildings, arriving=True, start=20.0 + 15 * i, challenge=c)
         for i in range(c.arrivals)]
+    if c.intruders:
+        add_intruders(drones, rng, buildings, c)
     flight_box = [FLIGHT_BOX[0], [*FLIGHT_BOX[1, :2], c.ceiling]]
     sites = ((0, 0, 0.8), (SIZE, 0, 2.4), (SIZE, SIZE, -2.4), (0, SIZE, -0.8))[: c.dishes]
-    if c.placed:  # they start by looking at the centre
+    if c.placed or c.intruders:  # they start by looking at the centre
         sites = [(x, y, np.arctan2(SIZE / 2 - y, SIZE / 2 - x))
                  for x, y in place_dishes(c.dishes, buildings, SIZE, DISH_HEIGHT, flight_box)]
     dishes = [
@@ -146,4 +186,10 @@ def build_city(
     # Beyond 40 m the tracker no longer knows which street the drone is in.
     tracker = Tracker(motion, lost_sigma=40, returns=Returns(buildings, flight_box))
     wind = c.wind * np.array([1, 0.375, 0])
-    return FlightSimulation(drones, buildings, flight_box, seed, wind, flaws=c.flaws), TrackingSystem(tracker, dishes, director)
+    if c.intruders:
+        goal = protected(buildings)
+        building = np.array([buildings.lo[goal], buildings.hi[goal]])
+        sim = GuardFlight(drones, buildings, flight_box, seed=seed, wind=wind, flaws=c.flaws, building=building, reach=c.reach)
+    else:
+        sim = FlightSimulation(drones, buildings, flight_box, seed, wind, flaws=c.flaws)
+    return sim, TrackingSystem(tracker, dishes, director)
