@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="456" viewBox="0 0 1080 456" role="img" aria-labelledby="title description">
   <title id="title">Two-second forecasts before and after the network learned the city</title>
-  <desc id="description">Left: one maze flight from above, with a line from each forecast to where the drone really was. Right: mean error over 24 cities per scenario. Standard city 7.67 to 5.92 metres, maze 9.12 to 6.94, combined faults 17.63 to 15.80, racing 21.03 to 19.88.</desc>
+  <desc id="description">Left: one maze flight from above, with a line from each forecast to where the drone really was. Right: mean error over 24 cities per scenario. Standard city 7.67 to 5.79 metres, maze 9.12 to 6.87, combined faults 17.63 to 15.69, racing 21.03 to 19.77.</desc>
   <style>
     text {font-family: 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 16px; fill: #b7c5cb}
     .head {font-size: 24px; font-weight: 600; fill: #f0f3f5}
@@ -81,18 +81,18 @@
     <path d="M332.3 289.2L343.1 307.8" stroke="#8e9ba2" stroke-width="2" stroke-opacity=".75"/>
     <path d="M338.5 325.1L345.8 338.1" stroke="#8e9ba2" stroke-width="2" stroke-opacity=".75"/>
     <path d="M353.4 373.4L348.5 368.5" stroke="#8e9ba2" stroke-width="2" stroke-opacity=".75"/>
-    <path d="M181.9 136.7L190.3 139.8" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
-    <path d="M207.9 148.4L219.1 150.6" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
-    <path d="M242.0 158.0L247.9 161.5" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
-    <path d="M275.1 170.6L276.4 172.4" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
-    <path d="M300.2 173.0L301.4 182.1" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
-    <path d="M329.8 189.6L319.9 197.3" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
-    <path d="M359.6 206.9L331.3 220.1" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
-    <path d="M360.9 214.5L336.8 248.2" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
-    <path d="M324.9 247.5L340.3 277.6" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
-    <path d="M327.5 291.1L343.1 307.8" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
-    <path d="M333.3 327.4L345.8 338.1" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
-    <path d="M343.8 367.1L348.5 368.5" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
+    <path d="M184.8 137.2L190.3 139.8" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
+    <path d="M210.5 148.5L219.1 150.6" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
+    <path d="M244.3 158.0L247.9 161.5" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
+    <path d="M278.4 170.6L276.4 172.4" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
+    <path d="M304.0 172.7L301.4 182.1" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
+    <path d="M331.9 189.4L319.9 197.3" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
+    <path d="M358.5 204.9L331.3 220.1" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
+    <path d="M362.2 212.9L336.8 248.2" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
+    <path d="M324.5 249.0L340.3 277.6" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
+    <path d="M325.5 295.1L343.1 307.8" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
+    <path d="M334.0 331.0L345.8 338.1" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
+    <path d="M345.3 370.0L348.5 368.5" stroke="#66dbff" stroke-width="2" stroke-opacity=".75"/>
     <circle cx="190.3" cy="139.8" r="3" fill="#f0f3f5"/>
     <circle cx="219.1" cy="150.6" r="3" fill="#f0f3f5"/>
     <circle cx="247.9" cy="161.5" r="3" fill="#f0f3f5"/>
@@ -117,18 +117,18 @@
     <circle cx="332.3" cy="289.2" r="5" fill="#11181c" stroke="#8e9ba2" stroke-width="2.5"/>
     <circle cx="338.5" cy="325.1" r="5" fill="#11181c" stroke="#8e9ba2" stroke-width="2.5"/>
     <circle cx="353.4" cy="373.4" r="5" fill="#11181c" stroke="#8e9ba2" stroke-width="2.5"/>
-    <path d="M181.9 129.7l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
-    <path d="M207.9 141.4l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
-    <path d="M242.0 151.0l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
-    <path d="M275.1 163.6l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
-    <path d="M300.2 166.0l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
-    <path d="M329.8 182.6l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
-    <path d="M359.6 199.9l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
-    <path d="M360.9 207.5l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
-    <path d="M324.9 240.5l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
-    <path d="M327.5 284.1l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
-    <path d="M333.3 320.4l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
-    <path d="M343.8 360.1l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
+    <path d="M184.8 130.2l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
+    <path d="M210.5 141.5l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
+    <path d="M244.3 151.0l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
+    <path d="M278.4 163.6l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
+    <path d="M304.0 165.7l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
+    <path d="M331.9 182.4l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
+    <path d="M358.5 197.9l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
+    <path d="M362.2 205.9l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
+    <path d="M324.5 242.0l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
+    <path d="M325.5 288.1l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
+    <path d="M334.0 324.0l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
+    <path d="M345.3 363.0l7 7-7 7-7-7z" fill="#66dbff" stroke="#11181c" stroke-width="1.5"/>
     <path d="M352.5 416.0L346.7 407.4L356.7 406.6z" fill="#f0f3f5"/>
   </g>
   <path d="M409.40481360718036 407v5h46.6v-5" fill="none" stroke="#b7c5cb" stroke-width="1.5"/><text x="465.0" y="413">20 m</text>
@@ -140,36 +140,36 @@
   <path class="rule" d="M756.5 104V396"/><text x="756.5" y="419" text-anchor="middle">10</text>
   <path class="rule" d="M851.7 104V396"/><text x="851.7" y="419" text-anchor="middle">15</text>
   <path class="rule" d="M946.9 104V396"/><text x="946.9" y="419" text-anchor="middle">20</text>
-  <g><title>Standard city: 7.67 m before, 5.92 m now</title>
+  <g><title>Standard city: 7.67 m before, 5.79 m now</title>
     <text x="574" y="135" class="value">Standard city</text>
-    <path d="M712.0 150H678.7" stroke="#66dbff" stroke-width="3" stroke-opacity=".55"/>
-    <circle cx="712.0" cy="150" r="6" fill="#0b1013" stroke="#8e9ba2" stroke-width="2.5"/><path d="M678.7 142l8 8-8 8-8-8z" fill="#66dbff"/>
-    <text x="664.7" y="156" text-anchor="end" class="value">5.9</text>
+    <path d="M712.0 150H676.2" stroke="#66dbff" stroke-width="3" stroke-opacity=".55"/>
+    <circle cx="712.0" cy="150" r="6" fill="#0b1013" stroke="#8e9ba2" stroke-width="2.5"/><path d="M676.2 142l8 8-8 8-8-8z" fill="#66dbff"/>
+    <text x="662.2" y="156" text-anchor="end" class="value">5.8</text>
     <text x="725.0" y="156" class="plain">7.7</text>
-    <text x="1050" y="156" text-anchor="end" class="value">−23%</text>
+    <text x="1050" y="156" text-anchor="end" class="value">−25%</text>
   </g>
-  <g><title>Maze: 9.12 m before, 6.94 m now</title>
+  <g><title>Maze: 9.12 m before, 6.87 m now</title>
     <text x="574" y="203" class="value">Maze</text>
-    <path d="M739.7 218H698.3" stroke="#66dbff" stroke-width="3" stroke-opacity=".55"/>
-    <circle cx="739.7" cy="218" r="6" fill="#0b1013" stroke="#8e9ba2" stroke-width="2.5"/><path d="M698.3 210l8 8-8 8-8-8z" fill="#66dbff"/>
-    <text x="684.3" y="224" text-anchor="end" class="value">6.9</text>
+    <path d="M739.7 218H696.8" stroke="#66dbff" stroke-width="3" stroke-opacity=".55"/>
+    <circle cx="739.7" cy="218" r="6" fill="#0b1013" stroke="#8e9ba2" stroke-width="2.5"/><path d="M696.8 210l8 8-8 8-8-8z" fill="#66dbff"/>
+    <text x="682.8" y="224" text-anchor="end" class="value">6.9</text>
     <text x="752.7" y="224" class="plain">9.1</text>
-    <text x="1050" y="224" text-anchor="end" class="value">−24%</text>
+    <text x="1050" y="224" text-anchor="end" class="value">−25%</text>
   </g>
-  <g><title>Combined faults: 17.63 m before, 15.80 m now</title>
+  <g><title>Combined faults: 17.63 m before, 15.69 m now</title>
     <text x="574" y="271" class="value">Combined faults</text>
-    <path d="M901.7 286H867.0" stroke="#66dbff" stroke-width="3" stroke-opacity=".55"/>
-    <circle cx="901.7" cy="286" r="6" fill="#0b1013" stroke="#8e9ba2" stroke-width="2.5"/><path d="M867.0 278l8 8-8 8-8-8z" fill="#66dbff"/>
-    <text x="853.0" y="292" text-anchor="end" class="value">15.8</text>
+    <path d="M901.7 286H864.8" stroke="#66dbff" stroke-width="3" stroke-opacity=".55"/>
+    <circle cx="901.7" cy="286" r="6" fill="#0b1013" stroke="#8e9ba2" stroke-width="2.5"/><path d="M864.8 278l8 8-8 8-8-8z" fill="#66dbff"/>
+    <text x="850.8" y="292" text-anchor="end" class="value">15.7</text>
     <text x="914.7" y="292" class="plain">17.6</text>
-    <text x="1050" y="292" text-anchor="end" class="value">−10%</text>
+    <text x="1050" y="292" text-anchor="end" class="value">−11%</text>
   </g>
-  <g><title>Racing: 21.03 m before, 19.88 m now</title>
+  <g><title>Racing: 21.03 m before, 19.77 m now</title>
     <text x="574" y="339" class="value">Racing</text>
-    <path d="M966.4 354H944.7" stroke="#66dbff" stroke-width="3" stroke-opacity=".55"/>
-    <circle cx="966.4" cy="354" r="6" fill="#0b1013" stroke="#8e9ba2" stroke-width="2.5"/><path d="M944.7 346l8 8-8 8-8-8z" fill="#66dbff"/>
-    <text x="930.7" y="360" text-anchor="end" class="value">19.9</text>
+    <path d="M966.4 354H942.5" stroke="#66dbff" stroke-width="3" stroke-opacity=".55"/>
+    <circle cx="966.4" cy="354" r="6" fill="#0b1013" stroke="#8e9ba2" stroke-width="2.5"/><path d="M942.5 346l8 8-8 8-8-8z" fill="#66dbff"/>
+    <text x="928.5" y="360" text-anchor="end" class="value">19.8</text>
     <text x="979.4" y="360" class="plain">21.0</text>
-    <text x="1050" y="360" text-anchor="end" class="value">−5%</text>
+    <text x="1050" y="360" text-anchor="end" class="value">−6%</text>
   </g>
 </svg>

@@ -71,13 +71,13 @@ Press `C` to chase the selected drone, then `C` again to cycle. The four rings s
 
 ### Follow a prediction
 
-Press `P` or enable **Display → Predictions**. The blue dot marks one second ahead and the diamond marks two. The ellipse shows the motion model's projected two-sigma uncertainty at the diamond. It does not account for the learned correction. The yellow guide fades over 0.75 seconds after the last contact.
+Press `P` or enable **Display → Predictions**. The blue dot marks one second ahead and the diamond marks two. Together they are the best single guess. The ellipses show up to three regions where the drone may be instead after two seconds. A stronger colour means a higher probability. Follow a track to see the probability of each path. **Display → Uncertainty** hides the regions. The yellow guide fades over 0.75 seconds after the last contact.
 
 **Mean error** averages the distance from each two-second forecast to the actual position of the drone matched at forecast time. Selecting a track replaces the mean with its latest error. A dash means no matched forecast is due. A dish view shows predictions for its own contacts unless you select a particular track.
 
 ### What the forecast can use
 
-The forecast starts from the tracker's position and velocity. A recurrent network adds a learned offset at every speed. A fresh track starts with empty history even if it recovers an old ID.
+The forecast starts from the tracker's position and velocity. A recurrent network adds a learned offset at every speed. It also describes three possible paths, each with a probability and its own uncertainty. A fresh track starts with empty history even if it recovers an old ID.
 
 The [predictor](../autotrack/forecast.py) uses sensor-derived estimates, their uncertainty and contact history, the motion model's own prediction, and the distances to nearby buildings and to the edge of the flight area. The tracker has the same map. Flight plans, true positions and future observations stay out of inference. Only the overlay changes. Steering and tracking continue to use the filter.
 

@@ -16,6 +16,8 @@ from autotrack.forecast import _AXES, _ORDER, FORECAST_SECONDS, FORECAST_STEPS
 
 VECTORS = 12  # the first inputs are vectors, the last ones the surroundings, and plain numbers are in between
 HORIZONS = np.arange(1, FORECAST_SECONDS + 1)[:, None]
+PATHS = 3  # how many ways each forecast keeps open
+SPREAD_WEIGHT = 0.1  # of the paths in the loss, next to the distance of the best single guess
 SCANS = np.arange(1, FORECAST_SECONDS + 1) * FORECAST_STEPS // FORECAST_SECONDS
 
 
@@ -25,10 +27,17 @@ class Model(nn.Module):
         self.r = nn.GRU(inputs, hidden, batch_first=True)
         self.d = nn.Linear(inputs + hidden, hidden)
         self.o = nn.Linear(hidden, 3 * FORECAST_SECONDS)
+        self.m = nn.Linear(inputs + hidden, hidden)
+        self.q = nn.Linear(hidden, PATHS * (1 + 7 * FORECAST_SECONDS))
+        with torch.no_grad():  # start with different paths, or they would all learn the same
+            self.q.bias.zero_()
+            self.q.bias.view(PATHS, -1)[:, 1:1 + 3 * FORECAST_SECONDS].normal_(0, 0.3)
 
     def forward(self, x):
+        """The best single guess, and the numbers that describe the paths, as in FlightForecast._paths."""
         state = torch.cat((x, self.r(x)[0]), dim=-1)
-        return self.o(nn.functional.silu(self.d(state))).unflatten(-1, (FORECAST_SECONDS, 3))
+        guess = self.o(nn.functional.silu(self.d(state))).unflatten(-1, (FORECAST_SECONDS, 3))
+        return guess, self.q(nn.functional.silu(self.m(state))).unflatten(-1, (PATHS, -1))
 
     def arrays(self) -> dict[str, np.ndarray]:
         """The names and layout that autotrack.forecast reads."""
@@ -38,7 +47,7 @@ class Model(nn.Module):
         first[: 2 * size] += second[: 2 * size]
         return {
             "r.Wx": w["r.weight_ih_l0"], "r.Wh": w["r.weight_hh_l0"], "r.b": first, "r.bhn": second[2 * size:],
-            **{name: w[name] for name in ("d.weight", "d.bias", "o.weight", "o.bias")}}
+            **{name: w[name] for name in ("d.weight", "d.bias", "o.weight", "o.bias", "m.weight", "m.bias", "q.weight", "q.bias")}}
 
 
 def load(folder: Path) -> tuple[list[tuple[np.ndarray, np.ndarray]], list[tuple[str, int]]]:
@@ -83,6 +92,17 @@ def turn(x, axes, order):
     return torch.cat((vectors, numbers, around[..., order]), dim=-1)
 
 
+def surprise(raw, y):
+    """Negative log likelihood of the real positions, given the paths."""
+    n = FORECAST_SECONDS
+    score, offsets, sigmas, lean = raw.split((1, 3 * n, 3 * n, n), dim=-1)
+    sigmas, lean = sigmas.unflatten(-1, (n, 3)).clamp(-5, 3) - 1, 0.95 * torch.tanh(lean)
+    x, y, z = ((y[:, :, None] - offsets.unflatten(-1, (n, 3))) * torch.exp(-sigmas)).unbind(-1)
+    d2 = (x**2 - 2 * lean * x * y + y**2) / (1 - lean**2) + z**2
+    density = -d2 / 2 - sigmas.sum(-1) - torch.log(1 - lean**2) / 2 - 1.5 * np.log(2 * np.pi)
+    return -torch.logsumexp(torch.log_softmax(score[..., 0], -1) + density.sum(-1), -1)
+
+
 @torch.no_grad()
 def check(model, tracks: Tracks, runs, symmetries) -> dict[str, float]:
     """Mean distance after two seconds, in metres. Every run counts the same, as in the benchmark."""
@@ -91,7 +111,7 @@ def check(model, tracks: Tracks, runs, symmetries) -> dict[str, float]:
     for i in range(0, len(runs), 128):
         chosen = by_length[i:i + 128]
         x, y = tracks.batch(chosen)
-        guess = sum(model(turn(x, axes, order)) @ axes.T for axes, order in symmetries) / len(symmetries)
+        guess = sum(model(turn(x, axes, order))[0] @ axes.T for axes, order in symmetries) / len(symmetries)
         distance = 10 * FORECAST_SECONDS * (guess - y)[:, :, -1].norm(dim=-1).cpu().numpy()
         for j, row in zip(chosen, distance):
             errors[runs[j]].extend(row[np.isfinite(row)])
@@ -135,8 +155,10 @@ def main() -> None:
         x, y = tracks.batch(batches.pop())
         axes, order = symmetries[rng.integers(len(symmetries))]
         known = torch.isfinite(y[:, :, -1, 0])
-        miss = model(turn(x, axes, order)) - torch.nan_to_num(y) @ axes
-        loss = torch.sqrt(0.0025 + miss.square().sum(-1))[known].mean()
+        y = torch.nan_to_num(y) @ axes
+        guess, raw = model(turn(x, axes, order))
+        miss = torch.sqrt(0.0025 + (guess - y).square().sum(-1))[known].mean()
+        loss = miss + SPREAD_WEIGHT * surprise(raw, y)[known].mean()
         optimizer.zero_grad()
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), 1.0)

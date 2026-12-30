@@ -22,6 +22,7 @@ from wgpu.utils.imgui import ImguiRenderer
 
 from .city import CHALLENGES, DT, HEIGHT, SIZE, Challenge, build_city
 from .flight import MAX_ROTOR_THRUST, RACING_THRUST, WEIGHT, FlightForces
+from .forecast import Paths
 from .models import (
     BLACK, CONTACT, DRONE_COLOURS, GREY, HIDDEN, WHITE, WIND, Building, Drone, Station, TrackMarker, WindStreaks,
     make_land, make_streets, see_through)
@@ -582,7 +583,7 @@ class Viewer:
         imgui.pop_font()
 
     def _draw_predictions(self, camera, rect) -> None:
-        """The dashed path is a forecast. Only the marker for the current scan gets a sight line."""
+        """The dashed path is the best single guess."""
         paint, blue = imgui.get_background_draw_list(), ink(FORECAST)
         for id, track in self.after.tracks.items():
             if self.follow is not None and id != self.follow:
@@ -591,21 +592,13 @@ class Viewer:
                 continue
             old = self.before.tracks.get(id, track)
             path = old.forecast * (1 - self.blend) + track.forecast * self.blend
-            # Project one-metre offsets to get the local scale and orientation of the uncertainty ellipse.
-            points, front = project(camera, rect, np.vstack((self._track_position(id), path, path[-1] + np.eye(3))))
+            here = self._track_position(id)
+            if self.show["Uncertainty"]:
+                self._draw_paths(paint, camera, rect, here, old.paths, track.paths)
+            line, front = project(camera, rect, np.vstack((here, path)))
             if not front.all():
                 continue
-            line = points[:-3]
             x, y = line[-1]
-            if self.show["Uncertainty"]:
-                cov = old.forecast_cov * (1 - self.blend) + track.forecast_cov * self.blend
-                scale = (points[-3:] - line[-1]).T
-                values, axes = np.linalg.eigh(scale @ cov @ scale.T)
-                radii = 2 * np.sqrt(values.clip(0))
-                angle = np.arctan2(axes[1, 0], axes[0, 0])
-                if radii[1] < rect[3]:  # the chase camera can be inside the uncertainty region
-                    paint.add_ellipse_filled((x, y), tuple(radii), ink(FORECAST, 0.06), angle)
-                    paint.add_ellipse((x, y), tuple(radii), ink(FORECAST, 0.5), angle)
             for p, q in zip(line, line[1:]):
                 steps = min(100, max(1, round(np.linalg.norm(q - p) / 9)))
                 step = (q - p) / steps
@@ -624,6 +617,34 @@ class Viewer:
         self._write(paint, x + 12, y + 9, f"FORECAST  +{FORECAST_SECONDS} S", 13, blue, bold=True)
         self._write(paint, x + 126, y + 10, label, 11, ink(GREY))
         self._write(paint, x + 236, y + 9, value, 13, bold=True)
+
+    def _draw_paths(self, paint, camera, rect, here, old: Paths, new: Paths) -> None:
+        """Where else the drone may be in two seconds. The likelier a region, the stronger its colour."""
+        alone = self.follow is not None
+        for old_chance, chance, old_ends, ends, old_cov, cov in zip(
+                old.chances, new.chances, old.points, new.points, old.covs[:, -1], new.covs[:, -1]):
+            chance = old_chance * (1 - self.blend) + chance * self.blend
+            if chance < 0.05:
+                continue
+            ends = old_ends * (1 - self.blend) + ends * self.blend
+            cov = old_cov * (1 - self.blend) + cov * self.blend
+            # Project one-metre offsets to get the local scale and orientation of the ellipse.
+            points, front = project(camera, rect, np.vstack((here, ends, ends[-1] + np.eye(3))))
+            if not front.all():
+                continue
+            line, (x, y) = points[:-3], points[-4]
+            scale = (points[-3:] - points[-4]).T
+            values, axes = np.linalg.eigh(scale @ cov @ scale.T)
+            radii = 2 * np.sqrt(values.clip(0))
+            if radii[1] >= rect[3]:  # the chase camera can be inside the region
+                continue
+            angle = np.arctan2(axes[1, 0], axes[0, 0])
+            paint.add_ellipse_filled((x, y), tuple(radii), ink(FORECAST, 0.03 + 0.12 * chance), angle)
+            paint.add_ellipse((x, y), tuple(radii), ink(FORECAST, 0.15 + 0.6 * chance), angle)
+            if alone:
+                for p, q in zip(line, line[1:]):
+                    paint.add_line(tuple(p), tuple(q), ink(FORECAST, 0.25 + 0.5 * chance), 1)
+                self._write(paint, x + 8, y - 20, f"{chance:.0%}", 13, ink(FORECAST, 0.5 + 0.5 * chance), bold=True)
 
     def _draw_tracks(self, rect) -> None:
         """A symbol and a name for each track in the main picture."""

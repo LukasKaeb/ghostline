@@ -20,18 +20,29 @@ Each row averages 24 runs. Each run lasts 70 simulated seconds with 280 scans pe
 
 | Scenario | Coverage | IDF1 | Position RMSE | 2 s mean error | Forecasts scored | Same ID after cover |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Standard city | 90.0% | 0.933 | 4.85 m | 5.92 m | 42,286 | 83 / 90 |
-| Low flight in a maze | 65.6% | 0.739 | 6.24 m | 6.94 m | 30,799 | 76 / 98 |
-| Racing | 84.8% | 0.798 | 6.89 m | 19.88 m | 39,806 | 143 / 218 |
-| Combined faults | 82.9% | 0.793 | 7.93 m | 15.80 m | 49,667 | 40 / 106 |
+| Standard city | 90.0% | 0.933 | 4.85 m | 5.79 m | 42,286 | 83 / 90 |
+| Low flight in a maze | 65.6% | 0.739 | 6.24 m | 6.87 m | 30,799 | 76 / 98 |
+| Racing | 84.8% | 0.798 | 6.89 m | 19.77 m | 39,806 | 143 / 218 |
+| Combined faults | 82.9% | 0.793 | 7.93 m | 15.69 m | 49,667 | 40 / 106 |
 
-The maze hides enough drones that the tracker has fewer matches to forecast from. Its 6.94 m forecast error describes only those matches. Racing produces more matches but larger errors when a drone turns unexpectedly. In the combined faults scenario, the tracker can often estimate a position while losing the identity of the drone behind it.
+The maze hides enough drones that the tracker has fewer matches to forecast from. Its 6.87 m forecast error describes only those matches. Racing produces more matches but larger errors when a drone turns unexpectedly. In the combined faults scenario, the tracker can often estimate a position while losing the identity of the drone behind it.
 
 ### What the learned forecast adds
 
 ![Forecast errors before and after, for one maze flight and as the mean of 24 cities per scenario](assets/forecast.svg)
 
-Both versions received identical tracks, so only the forecast differs. The mean error fell by 23% in the standard city, 24% in the maze, 10% with combined faults and 5% in racing, and it fell on every seed. The flight on the left is maze city 203, drone 1. It was picked because its gain is close to the maze average, and it shows one forecast per second.
+Both versions received identical tracks, so only the forecast differs. The mean error fell by 25% in the standard city and in the maze, 11% with combined faults and 6% in racing. The flight on the left is maze city 203, drone 1. It was picked because its gain is close to the maze average, and it shows one forecast per second.
+
+The forecast also states where else the drone may be. The first version of the map-aware network still used the motion model's ellipse. The current one predicts three paths with probabilities. This table shows how many drones ended up inside the stated regions, on the same tracks:
+
+| Scenario | 90% region, ellipse | 90% region, paths | 50% region, ellipse | 50% region, paths |
+| --- | ---: | ---: | ---: | ---: |
+| Standard city | 96% | 93% | 88% | 53% |
+| Low flight in a maze | 96% | 93% | 89% | 52% |
+| Racing | 81% | 87% | 59% | 48% |
+| Combined faults | 85% | 88% | 54% | 47% |
+
+The ellipse was far too wide in calm flight and too narrow in racing. The paths gave the real positions a higher average log likelihood in all 96 runs.
 
 ### How to read the scores
 
@@ -39,6 +50,7 @@ Both versions received identical tracks, so only the forecast differs. The mean 
 - **IDF1** uses one assignment of track IDs to drone IDs over the whole run. It rewards following the same drone consistently. A value of 1 is perfect.
 - **Position RMSE** is the root mean square of matched 3D distances. The separate `error` column in the CSV is a per-drone score that also charges 15 m for each miss and false track.
 - **Two-second mean error** is the mean 3D distance between a forecast and the original drone eight scans later. [The evaluator](../autotrack/session.py) fixes the match at forecast time. Subsequent loss of contact or a changed ID cannot erase a poor prediction. Each city has equal weight in the reported mean. Forecast counts are totals.
+- **Honest forecasts** (`forecast_honest`) is the share of drones that end up inside the region the forecast gives a 90% probability. The ideal is 90%. A higher share means the regions are too wide, a lower one that they are too narrow.
 - **Same ID after cover** counts a success when a previously matched drone is hidden from every dish for at least one second and has the original ID three seconds after it emerges. If the drone disappears again before that check, the gap continues. Episodes still pending at the end do not count.
 - **Other CSV fields** report unmatched tracks per true drone observation (`false_rate`), ID changes per drone-minute (`switches`) and the share of matches inside the estimated 95% region (`honest`). The console also reports median step time, which varies by machine.
 

@@ -1,6 +1,7 @@
-"""One- and two-second viewer forecasts from an uninterrupted sequence of track estimates."""
+"""One- and two-second viewer forecasts, with possible paths, from an uninterrupted sequence of track estimates."""
 
 from collections import deque
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
@@ -35,6 +36,7 @@ def _reorder(axes: np.ndarray) -> np.ndarray:
 
 
 _ORDER = np.array([_reorder(axes) for axes in _AXES])
+_UNTURNED = int(np.argmax(np.trace(_AXES, axis1=1, axis2=2)))
 
 
 def surroundings(positions: np.ndarray, velocities: np.ndarray, buildings: Obstacles, box: np.ndarray) -> np.ndarray:
@@ -51,6 +53,32 @@ def surroundings(positions: np.ndarray, velocities: np.ndarray, buildings: Obsta
     ahead, here = inverse[:, len(_COMPASS):], positions[:, None, :2]
     edge = np.maximum((box[0, :2] - here) * ahead, (box[1, :2] - here) * ahead).min(axis=-1)
     return np.concatenate((walls, edge.clip(0, 2 * SIGHT)), axis=1).astype(np.float32) / np.float32(SIGHT)
+
+
+@dataclass(frozen=True)
+class Paths:
+    """Where a drone may fly: a few possible paths, each with a probability and its own uncertainty."""
+
+    chances: np.ndarray  # (paths,), they add up to 1
+    points: np.ndarray  # (paths, seconds, 3)
+    covs: np.ndarray  # (paths, seconds, 3, 3)
+
+    def _density(self, places: np.ndarray) -> np.ndarray:
+        """Log density of the position at the end of the forecast."""
+        off = places[:, None] - self.points[:, -1]
+        d2 = np.sum(off * np.einsum("kij,nkj->nki", np.linalg.inv(self.covs[:, -1]), off), axis=-1)
+        return np.logaddexp.reduce(np.log(self.chances) - (np.linalg.slogdet(2 * np.pi * self.covs[:, -1])[1] + d2) / 2, axis=1)
+
+    def surprise(self, place: np.ndarray) -> float:
+        """How much of the probability lies in more likely places than this one, at the end of the forecast.
+
+        If the forecast is honest, 90% of the drones end up at 0.9 or less.
+        """
+        rng = np.random.default_rng(0)  # runs are repeatable
+        path = rng.choice(len(self.chances), 500, p=self.chances)
+        noise = np.linalg.cholesky(self.covs[:, -1])[path] @ rng.normal(size=(500, 3, 1))
+        density = self._density(np.vstack((place, self.points[path, -1] + noise[..., 0])))
+        return float(np.mean(density[1:] > density[0]))
 
 
 @cache
@@ -108,8 +136,8 @@ class FlightForecast:
         return (np.asarray(vectors, np.float32), np.asarray(scalars, np.float32),
                 surroundings(p[None], v[None], self.buildings, self.box)[0])
 
-    def _correction(self, vectors: np.ndarray, scalars: np.ndarray, around: np.ndarray) -> np.ndarray:
-        """One GRU step. Each output is a displacement relative to constant velocity."""
+    def _correction(self, vectors: np.ndarray, scalars: np.ndarray, around: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """One GRU step. Returns displacements relative to constant velocity, and the raw numbers for `_paths`."""
         w = _weights()
         if self.hidden is None:
             self.hidden = np.zeros((len(_AXES), len(w["r.bhn"])), dtype=np.float32)
@@ -124,13 +152,26 @@ class FlightForecast:
         state = np.concatenate((features, self.hidden), axis=1)
         h = state @ w["d.weight"].T + w["d.bias"]
         offsets = (h * expit(h)) @ w["o.weight"].T + w["o.bias"]
-        return (offsets.reshape(-1, FORECAST_SECONDS, 3) @ _AXES.mT).mean(axis=0) * (10 * _HORIZONS)
+        h = state[_UNTURNED] @ w["m.weight"].T + w["m.bias"]  # paths of different symmetries cannot be averaged
+        raw = (h * expit(h)) @ w["q.weight"].T + w["q.bias"]
+        return (offsets.reshape(-1, FORECAST_SECONDS, 3) @ _AXES.mT).mean(axis=0) * (10 * _HORIZONS), raw
 
-    def predict(self, track: Track, time: float) -> tuple[np.ndarray, np.ndarray]:
-        path = []
-        for seconds in range(1, FORECAST_SECONDS + 1):
-            state, cov = track.motion.advance(track.belief, seconds).moments()
-            path.append(state[:3])
-        correction = self._correction(*self.observe(track, np.array(path), time))
+    @staticmethod
+    def _paths(raw: np.ndarray, straight: np.ndarray) -> Paths:
+        """Per path: a score, its offsets from straight flight, log sigmas per axis, and how x and y correlate."""
+        n = FORECAST_SECONDS
+        score, offsets, sigmas, lean = np.split(raw.reshape(-1, 1 + 7 * n).astype(float), [1, 1 + 3 * n, 1 + 6 * n], axis=1)
+        chances = np.exp(score[:, 0] - score.max())
+        sigmas = np.exp(sigmas.reshape(-1, n, 3).clip(-5, 3) - 1) * (10 * _HORIZONS)
+        correlation = np.tile(np.eye(3), (len(raw.reshape(-1, 1 + 7 * n)), n, 1, 1))
+        correlation[..., 0, 1] = correlation[..., 1, 0] = 0.95 * np.tanh(lean)
+        return Paths(chances / chances.sum(), straight + offsets.reshape(-1, n, 3) * (10 * _HORIZONS),
+                     correlation * sigmas[..., None] * sigmas[..., None, :])
+
+    def predict(self, track: Track, time: float) -> tuple[np.ndarray, Paths]:
+        """The best single guess, and the paths that the drone may take instead."""
+        path = [track.motion.advance(track.belief, s).moments()[0][:3] for s in range(1, FORECAST_SECONDS + 1)]
+        correction, raw = self._correction(*self.observe(track, np.array(path), time))
         position, velocity = self.history[-1]
-        return position + _HORIZONS * velocity + correction, cov[:3, :3].copy()
+        straight = position + _HORIZONS * velocity
+        return straight + correction, self._paths(raw, straight)
