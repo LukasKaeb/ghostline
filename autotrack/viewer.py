@@ -370,12 +370,9 @@ class Viewer:
             sun.intensity = 0.9
         self.skyline = Skyline(self.buildings) if night else None
         scene.add(sun, make_land(), self.skyline or make_streets())
-        self.blocks = self.skyline.buildings if night else {
-            i: Building(lo, hi) for i, (lo, hi) in enumerate(zip(self.buildings.lo, self.buildings.hi))}
+        self.blocks = [] if night else [Building(lo, hi) for lo, hi in zip(self.buildings.lo, self.buildings.hi)]
         self.glows = [WingGlow(lo, hi) for lo, hi in zip(self.buildings.lo[:4], self.buildings.hi[:4])] if night else []
-        scene.add(*self.glows)
-        if not night:
-            scene.add(*self.blocks.values())
+        scene.add(*self.blocks, *self.glows)
 
         lines = []
         for f in np.linspace(0, SIZE, 11):
@@ -690,8 +687,10 @@ class Viewer:
         self.ask.visible = tracking
         for drone in self.drones.values():
             drone.local.scale = (1, 1, 1)
-        for i, block in self.blocks.items():
-            block.material = block.ghost if self.glass[i] and not on else block.solid
+        if self.skyline:
+            self.skyline.turn_to_glass(self.glass & (not on))
+        for block, glass in zip(self.blocks, self.glass):
+            block.material = block.ghost if glass and not on else block.solid
 
     # Input
 

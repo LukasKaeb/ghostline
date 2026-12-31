@@ -626,20 +626,40 @@ def test_the_prison_shows_removals_wings_and_launch_points(viewer):
 
 
 def test_the_skyline_draws_every_box_and_joins_the_railway():
-    kinds = ("wing",) * 4 + ("wall",) * 4 + ("tower", "block", "deck", "deck", "pillar", "bridge", "tree")
+    city = {  # number: kind, from, to
+        8: ("tower", (100, 100, 0), (140, 140, 50)), 9: ("tower", (110, 110, 50), (130, 130, 90)),
+        10: ("block", (200, 100, 0), (240, 140, 40)), 11: ("bridge", (140, 110, 30), (200, 116, 36)),
+        12: ("roof", (205, 105, 40), (215, 115, 45)), 13: ("mast", (119, 119, 90), (121, 121, 110)),
+        14: ("sign", (205, 139, 40), (235, 140, 50)), 15: ("crane", (150, 200, 60), (210, 204, 63)),
+        16: ("canopy", (150, 100, 5), (190, 120, 6)), 17: ("road", (0, 900, 36), (1000, 916, 38)),
+        18: ("pillar", (98, 802, 0), (102, 806, 12)), 19: ("tree", (170, 90, 4), (178, 98, 12)),
+        20: ("deck", (100, 800, 12), (200, 808, 18)), 21: ("deck", (0, 800, 12), (100, 808, 18))}
     lo = np.array([[450, 450 + 20 * i, 0] for i in range(4)] + [
-        [350, 350, 0], [350, 649, 0], [350, 350, 0], [649, 350, 0],
-        [100, 100, 0], [200, 100, 0], [100, 800, 12], [0, 800, 12], [98, 802, 0], [140, 110, 30], [170, 90, 4]], float)
+        [350, 350, 0], [350, 649, 0], [350, 350, 0], [649, 350, 0]] + [a for _, a, _ in city.values()], float)
     hi = np.array([[480, 460 + 20 * i, 14] for i in range(4)] + [
-        [650, 351, 7], [650, 650, 7], [351, 650, 7], [650, 650, 7],
-        [140, 140, 90], [240, 140, 40], [200, 808, 18], [100, 808, 18], [102, 806, 12], [200, 116, 36], [178, 98, 12]], float)
-    skyline = Skyline(Site(lo, hi, kinds))
-    assert skyline.buildings.keys() == {*range(10), 13}  # what can turn to glass, by the number of its box
-    for i, building in skyline.buildings.items():
-        np.testing.assert_allclose(building.local.position, (lo[i] + hi[i]) / 2)
+        [650, 351, 7], [650, 650, 7], [351, 650, 7], [650, 650, 7]] + [b for _, _, b in city.values()], float)
+    skyline = Skyline(Site(lo, hi, ("wing",) * 4 + ("wall",) * 4 + tuple(kind for kind, _, _ in city.values())))
+
+    meshes = {i: (mesh, 24 * row) for boxes, mesh in skyline.city for row, i in enumerate(boxes)}
+    assert meshes.keys() == set(range(8, 19))
+    for i in meshes:
+        def extent(mesh, first):
+            corners = mesh.geometry.positions.data[first:first + 24]
+            return corners.min(axis=0), corners.max(axis=0)
+
+        for glass in (True, False):
+            skyline.turn_to_glass(np.arange(len(lo)) == i if glass else np.zeros(len(lo), bool))
+            shown, gone = [extent(*meshes[i]), extent(skyline.ghosts, 24 * i)][::-1 if glass else 1]
+            np.testing.assert_allclose(shown, (lo[i], hi[i]), rtol=1e-5)
+            np.testing.assert_array_equal(*gone)  # it has no size
+    skyline.turn_to_glass(np.arange(len(lo)) == 1)
+    assert [b.material is b.ghost for b in skyline.prison] == [i == 1 for i in range(8)]
+
     [(train, start, end, axis)] = skyline.trains  # two pieces make one line
     assert axis == 0 and start < 30 and end > 170
     for time in np.arange(0, 60, 0.5):
         skyline.update(time)
         assert start <= train.local.position[0] <= end and 12 < train.local.position[2] < 18
-    assert free_lanes(lo[8:10, 0], hi[8:10, 0]) == [50, 170, 620]
+        cars = skyline.traffic.geometry.positions.data
+        assert cars[:, :2].min() >= 0 and cars[:, :2].max() <= 1000 and set(np.unique(cars[:, 2].round(1))) == {np.float32(1.4), np.float32(38.4)}
+    assert free_lanes(lo[8:11, 0], hi[8:11, 0]) == [50, 170, 620]
