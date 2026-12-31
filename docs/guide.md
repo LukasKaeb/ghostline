@@ -127,7 +127,7 @@ The table lists the probability that a drone is hostile and when it could arrive
 ### Watch a prison in the city
 
 ```sh
-uv run --locked ghostline prison --seed 861
+uv run --locked ghostline prison --seed 11
 ```
 
 The prison stands in the middle of a city of about 750 boxes: stepped towers, courtyards, walkways between the towers, cranes, trees, two elevated railways and an expressway. Drones fly through the streets, so they disappear behind one building and come out behind another.
