@@ -355,20 +355,23 @@ class PrisonFlight(GuardFlight):
 
 # How well the course of a drone fits a goal. Each second it adds up to FOCUS * (cos(angle to the goal) - 1).
 FOCUS = 12.0
-MEMORY = 0.97  # per second. Drones do not always fly straight
+MEMORY = 0.75  # per second. A turn in a canyon quickly changes the apparent destination
 DELIVERY = 0.3  # share of drones that bring something, before anything is known
 BRAKING = 5.0  # m/s^2, twice what drones use before they stop. So a drone d metres from its goal flies sqrt(5 d) at most
 STEADY = 3.0  # m/s by which the speed may differ from that
 DETOUR = 0.5  # legal pilots fly around the prison. So a goal behind it is this much less likely
-LIMITS = -5.0, 4.0  # the log odds that the course can add
+# A course along a street fits many jobs. Even silence may just mean a broken radio.
+LIMITS = -1.5, 1.8  # log odds contributed by the course
 CERTAIN = 3.2  # log odds that make a track a threat, 96%
-STOPPING = 2.5  # m/s^2, how hard a drone brakes. Whoever can no longer stop outside the wall is a threat
-OVERSHOOT = 2.0  # metres inside the wall that its way must reach until then
+STOPPING = 5.5  # m/s^2. Allow for hard braking that a smoothed velocity has yet to show
+OVERSHOOT = 4.0  # metres beyond the wall, plus twice the uncertainty in position
 AIRSPACE = np.array([WALL[0], [*WALL[1, :2], FLIGHT_BOX[1, 2]]])
 
 
 class Watch(Guard):
     """Asks drones who they are, and reads where they fly from their course. Has the map, but no access to the simulation."""
+
+    ask_interval = 0.5  # get a second answer before it disappears behind the next block
 
     def __init__(self, site: Obstacles):
         super().__init__(AIRSPACE, 0.0)
@@ -385,7 +388,6 @@ class Watch(Guard):
         grid = np.stack(np.meshgrid(np.arange(-150, 1200, 50), np.arange(-150, 1200, 50)), axis=-1).reshape(-1, 2)
         grid = grid[outside_wall(grid) > 0]
         self.compound = Obstacles(*WALL)
-        self.forbidden = Obstacles(WALL[0] + [OVERSHOOT, OVERSHOOT, 0], WALL[1] - [OVERSHOOT, OVERSHOOT, 0])
         self.goals = np.concatenate([*goals, grid])
         self.wing = np.r_[np.repeat(np.arange(4), 10), np.full(len(grid), -1)]
         self.prior = np.log(np.where(self.wing >= 0, DELIVERY / 40, (1 - DELIVERY) / len(grid)))
@@ -439,8 +441,10 @@ class Watch(Guard):
             odds = np.log(e.weights[2:].sum()) - np.log(e.weights[:2].sum())
             if self.policy != "replies":
                 odds += np.clip(logit(likely) - logit(DELIVERY), *LIMITS)
-                stop = position + velocity * np.linalg.norm(velocity) / (2 * STOPPING)
-                if gap == 0 or not self.forbidden.clear(np.r_[position, 1.0], np.r_[stop, 1.0][None])[0]:
+                # Only the component towards the wall needs to brake. A fly-by may still be fast.
+                stop = position + velocity * max(0, closing) / (2 * STOPPING)
+                margin = OVERSHOOT + 2 * track.sigma
+                if gap == 0 or np.all((WALL[0, :2] + margin < stop) & (stop < WALL[1, :2] - margin)):
                     odds = max(odds, 2 * CERTAIN)  # nobody else may fly there
             hostile = 0.0 if id == ours else float(expit(odds))
             # Only a drone that is seen right now can be taken out, and never next to the prison's own.

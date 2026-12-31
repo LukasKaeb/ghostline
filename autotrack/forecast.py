@@ -46,9 +46,15 @@ def surroundings(positions: np.ndarray, velocities: np.ndarray, buildings: Obsta
     direction = np.stack((np.cos(angles), np.sin(angles)), axis=-1)
     inverse = 1 / np.where(np.abs(direction) < 1e-9, 1e-9, direction)
     here = positions[:, None, None, :2]
-    a, b = (buildings.lo[:, :2] - here) * inverse[:, :, None], (buildings.hi[:, :2] - here) * inverse[:, :, None]
+    lo, hi = buildings.lo, buildings.hi
+    if len(positions) == 1:  # Skip distant boxes before casting the fan.
+        p = positions[0]
+        near = ((lo[:, :2] <= p[:2] + SIGHT) & (hi[:, :2] >= p[:2] - SIGHT)).all(axis=1)
+        lo, hi = lo[near], hi[near]
+    a, b = (lo[:, :2] - here) * inverse[:, :, None], (hi[:, :2] - here) * inverse[:, :, None]
     enter, leave = np.minimum(a, b).max(axis=-1), np.maximum(a, b).min(axis=-1)
-    hit = (enter <= leave) & (leave >= 0) & (buildings.hi[:, 2] > positions[:, None, None, 2])
+    z = positions[:, None, None, 2]
+    hit = (enter <= leave) & (leave >= 0) & (lo[:, 2] <= z.clip(0)) & (z < hi[:, 2])
     walls = np.where(hit, enter.clip(0), np.inf).min(axis=-1, initial=SIGHT)
     ahead, here = inverse[:, len(_COMPASS):], positions[:, None, :2]
     edge = np.maximum((box[0, :2] - here) * ahead, (box[1, :2] - here) * ahead).min(axis=-1)

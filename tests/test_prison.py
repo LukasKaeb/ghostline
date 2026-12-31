@@ -6,8 +6,10 @@ import pytest
 
 from autotrack import AngularSensor, benchmark
 from autotrack.city import DT, build_city
-from autotrack.forecast import Paths
+from autotrack.forecast import Paths, surroundings
+from autotrack.obstacles import Obstacles
 from autotrack.prison import KINDS, WING_HEIGHT, Watch, make_site, outside_wall
+from autotrack.returns import outlook
 from autotrack.session import Session, TrackView
 from autotrack.sim import Flaws, Simulation, Target
 
@@ -82,6 +84,38 @@ def test_every_drone_does_its_job_and_lands_where_it_took_off(seed):
     assert returns >= 6
 
 
+def test_both_networks_see_the_open_air_under_a_bridge():
+    bridge = Obstacles([520, 485, 20], [530, 515, 25])
+    box = np.array([[0, 0, 0], [1000, 1000, 90]])
+    p = np.array([[500, 500, z] for z in (12, 22, 32)])
+    v = np.tile([20.0, 0, 0], (3, 1))
+    ahead = surroundings(p, v, bridge, box)[:, 0]
+    assert ahead == pytest.approx([1, 20 / 150, 1])
+    blocked, _ = outlook(np.c_[p, v], np.ones((3, 6)), np.full(3, 20), np.ones(3), bridge, box)
+    assert blocked.any(axis=1).tolist() == [False, True, False]
+
+
+def test_recovered_id_keeps_its_radio_evidence(watch):
+    _, system = build_city(5, challenge="prison")
+    tracker = system.tracker
+    wall = Obstacles([200, 420, 0], [210, 580, 100])
+    sensor = AngularSensor((0, 500, 45), 1300, 2.5, 0.005, range_sigma=2, false_alarms=0.3, obstacles=wall)
+    dropped = False
+    for i in range(120):
+        time = (i + 1) * DT
+        point = np.array([[800 / 3, 275 + 15 * time, 45]])
+        tracker.update(time, sensor, sensor.measure(point[sensor.in_view(point)]))
+        views = {t.id: seen(t.position, t.velocity) for t in tracker.confirmed}
+        identities = watch.assess(time, views)
+        if i == 20:
+            first, = views
+            watch.evidence[first].update(time, "valid", 1)
+        if i > 20 and not views:
+            dropped = True
+    assert dropped and list(identities) == [first]
+    assert identities[first].reply == "valid" and identities[first].asked == 1
+
+
 def test_roles_cannot_change_what_the_system_believes_or_asks():
     a, b = Session(1, challenge="prison"), Session(1, challenge="prison")
     b.sim.intruders = frozenset(range(2, 12)) - b.sim.intruders
@@ -140,15 +174,20 @@ def test_a_drone_that_cannot_stop_before_the_wall_is_a_threat_whatever_it_answer
 
 @pytest.mark.parametrize("position, velocity, verdict", [
     ([648, 660, 40], [9, -9, 0], "unknown"),  # passes the corner
-    ([500, 680, 40], [10, -11, 0], "threat"),  # comes in at an angle
+    ([500, 680, 40], [10, -21, 0], "threat"),  # comes in at an angle
+    ([500, 680, 40], [10, -11, 0], "unknown"),  # can still brake
     ([500, 680, 40], [5, -5, 0], "unknown"),
 ])
 def test_the_whole_way_until_it_stops_counts(watch, position, velocity, verdict):
     assert (watch.assess(0, {1: seen(position, velocity)})[1].verdict == "threat") == (verdict == "threat")
 
 
-def test_a_drone_that_stays_silent_on_its_way_to_a_wing_is_a_threat_far_away(watch):
-    assert outside_wall(fly(watch, [500, 950, 40], [500, 593, 40], reply="silent")) > 60
+def test_silence_alone_cannot_tell_a_broken_transponder_from_a_smuggler(watch):
+    assert fly(watch, [500, 950, 40], [500, 660, 40], reply="silent") is None
+
+
+def test_a_wrong_reply_can_stop_a_smuggler_in_a_brief_sighting(watch):
+    assert outside_wall(fly(watch, [500, 950, 40], [500, 593, 40], seconds=1, reply="wrong")) > 250
 
 
 @pytest.mark.parametrize("start, end", [
