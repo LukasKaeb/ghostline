@@ -87,17 +87,17 @@ How sure it must be depends on the time left. Far from the building it takes 99%
 
 Try it with `uv run --locked ghostline guard --seed 805`.
 
-## Which cell window is next?
+## Who is flying to the prison?
 
-Drones that bring drugs and phones to prisons are a real problem: England and Wales counted [1,712 drone incidents](https://www.gov.uk/government/statistics/hmpps-annual-digest-april-2024-to-march-2025/hmpps-annual-digest-2024-to-2025--2) in the year to March 2025. In prison mode, four drones carry parcels to the windows of four wings at night, while six harmless ones fly nearby. Officers need ten seconds to reach the right wing, so the system must read each drone's destination from its course.
+Drones around prisons are a real problem: England and Wales counted [1,712 drone incidents](https://www.gov.uk/government/statistics/hmpps-annual-digest-april-2024-to-march-2025/hmpps-annual-digest-2024-to-2025--2) in the year to March 2025. In prison mode, four smugglers carry parcels to the cell windows at night, while six harmless drones fly nearby. The dishes have to find the smugglers and have them taken out before they reach the wall.
 
-![Prison 802 at night. Two wings are red because the system has named them, yellow drones are still unknown, and rings mark where the smugglers took off.](docs/assets/prison.png)
+![Prison 861 at night. Three smugglers have been removed 158 to 253 m before the wall, and red rings mark where they took off. A dish just got a wrong answer from the third.](docs/assets/prison.png)
 
-In 50 nights that played no part in the tuning, it named the right wing for **189 of 200 deliveries**, and for **135** of them at least ten seconds ahead. Waiting until a drone stops at a wing gives 106. That simple rule raised only one false alarm, though, against 31 here.
+As in guard mode, the system asks drones who they are and watches where they fly. A drone that can no longer stop before the wall is removed whatever it answers. In 50 nights that played no part in the tuning, it stopped **all 200 smugglers, 199 of them before the wall** and 110 m away on average. One harmless drone was removed by mistake.
 
-![Of 200 deliveries, weighing all goals named the right wing in time for 135, late for 54 and the wrong wing for 11, with 31 false alarms. Waiting: 106, 94 and 0, with 1 false alarm. Straight ahead: 79, 0 and 121, with 70 false alarms.](docs/assets/prison.svg)
+![Of 200 smugglers, questions and flight path stopped 199 before the wall, 110 m away on average. Flight path only: 198, at 24 m. Questions only: 86, and 91 parcels were delivered.](docs/assets/prison.svg)
 
-Try it with `uv run --locked ghostline prison --seed 802`.
+The simulation is kinder than reality: harmless pilots here never cross the wall. Try it with `uv run --locked ghostline prison --seed 861`.
 
 ## How it works
 
