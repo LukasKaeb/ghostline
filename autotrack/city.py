@@ -68,7 +68,7 @@ CHALLENGES = {
     "misaligned": Challenge("Dishes that point slightly wrong", flaws=Flaws(bias=2.5)),
     "outage": Challenge("Dishes that fail unnoticed", flaws=Flaws(outages=((0, 15, 45), (2, 40, 70)))),
     "guard": Challenge("Guard a building", drones=4, arrivals=1, racing=0.5, placed=True, intruders=6, reach=40),
-    "prison": Challenge("Prison at night", drones=6, arrivals=0, buildings=24, deliveries=4, seconds=140, flaws=Flaws(low=0.4)),
+    "prison": Challenge("Prison at night", drones=6, arrivals=0, buildings=prison.LOTS, deliveries=4, seconds=140, flaws=Flaws(low=0.4)),
     "storm": Challenge(
         "A bit of everything", drones=8, arrivals=2, formation="pairs", cruise=(12, 20), patience=8,
         flaws=Flaws(pd=0.7, false_alarms=1, bias=1.2, glint=0.05, merge=2, outages=((1, 25, 45),))),
@@ -177,7 +177,7 @@ def build_city(
 ) -> tuple[FlightSimulation, TrackingSystem]:
     rng, c = np.random.default_rng(seed), CHALLENGES.get(challenge, challenge)
     if c.deliveries:
-        buildings = prison.make_site(rng, c.buildings)
+        buildings = prison.make_site(rng)
         drones, wings = prison.make_missions(rng, buildings, c.deliveries, c.drones)
     else:
         buildings, drones = _city(rng, c)
@@ -205,6 +205,8 @@ def build_city(
     tracker = Tracker(motion, lost_sigma=40, returns=Returns(buildings, flight_box))
     wind = c.wind * np.array([1, 0.375, 0])
     if c.deliveries:
+        for dish in dishes:
+            buildings.index(dish.position)
         sim = prison.PrisonFlight(drones, buildings, flight_box, seed=seed, wind=wind, flaws=c.flaws, wings=wings)
     elif c.intruders:
         goal = protected(buildings)
