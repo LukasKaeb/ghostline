@@ -596,7 +596,9 @@ class Viewer:
             self.camera.look_at(position)
             self.camera.fov = LENS
             return
-        ahead = np.array([*self.course[:2], 0.3 * self.course[2]]) + 1e-3
+        ahead = np.array([*self.course[:2], 0]) + (1e-3, 1e-3, 0)
+        steepest = np.linalg.norm(ahead) / 2  # a drone that takes off is not seen from below the ground
+        ahead[2] = np.clip(0.3 * self.course[2], -steepest, steepest)
         ahead /= np.linalg.norm(ahead)
         self.camera.local.position = position - 26 * ahead + (0, 0, 9)
         self.camera.look_at(position + 25 * ahead)
@@ -627,11 +629,15 @@ class Viewer:
         distance = np.linalg.norm(offset)
         if self.goal_distance is not None:
             offset *= 1 + (self.goal_distance / distance - 1) * ease
-            arrived = np.linalg.norm(goal - target) < 5 and abs(self.goal_distance / distance - 1) < 0.02
+            # Coming from a chase, the camera is between the houses. It has to rise above them.
+            missing = max(0, 0.4 * distance - offset[2])
+            offset[2] += missing * ease
+            arrived = np.linalg.norm(goal - target) < 5 and abs(self.goal_distance / distance - 1) < 0.02 and missing < 1
             if arrived:
                 self.goal_distance = None
         target = target + (goal - target) * ease
         self.camera.local.position = target + offset
+        self.camera.look_at(target)
         self.controller.target = target
 
     def _thumbnails(self) -> list[tuple[float, float, float, float]]:

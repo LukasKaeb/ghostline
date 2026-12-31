@@ -208,8 +208,16 @@ def test_chase_camera_stays_behind_the_drone(viewer):
         assert ahead @ viewer.camera.world.forward > 0
         send(viewer, "key_down", key="c")
         assert viewer.chase != first
+    viewer.course = np.array([0.1, 0, 6.0])  # like at take-off
+    viewer.canvas.draw()
+    assert abs(viewer.camera.world.forward[2]) < 0.6
     send(viewer, "key_down", key="Escape")
     assert viewer.chase is None
+    for _ in range(40):
+        play(viewer, 1)
+    offset = viewer.camera.world.position - viewer.controller.target  # above the houses again, wherever it was
+    assert offset[2] > 0.35 * np.linalg.norm(offset)
+    np.testing.assert_allclose(viewer.camera.world.forward, -offset / np.linalg.norm(offset), atol=0.02)
 
 
 def test_wind_tracers_move_downwind_and_rewind_with_simulation_time():
