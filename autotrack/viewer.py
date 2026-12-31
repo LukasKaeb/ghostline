@@ -25,6 +25,7 @@ from .flight import MAX_ROTOR_THRUST, RACING_THRUST, WEIGHT, FlightForces
 from .forecast import Paths
 from .guard import Identity
 from .prison import WINGS, PrisonView
+from .skyline import Skyline
 from .models import (
     BLACK, CONTACT, DRONE_COLOURS, FRIEND, GREY, HIDDEN, VERDICTS, WHITE, WIND, Building, Drone, Station, TrackMarker,
     WindStreaks, WingGlow, Zone, make_land, make_streets, see_through)
@@ -346,7 +347,7 @@ class Viewer:
             self.zone = None
         if guard is not None:
             if self.zone is None:
-                self.zone = Zone(guard.building, guard.reach)
+                self.zone = Zone(guard.building, guard.reach, 0.03 if self.prison else 0.16)
                 self.scene.add(self.zone)
             self.zone.alarm(any(0 <= self.now - time + DT < 2 * EFFECT for time, _ in guard.breaches))
         if self.prison:
@@ -367,12 +368,14 @@ class Viewer:
         night = self.prison is not None
         if night:
             sun.intensity = 0.9
-        scene.add(sun, make_land(), make_streets((100, 300, 700, 900), wood=260) if night else make_streets())
-        self.blocks = [Building(lo, hi, lit=night and i < len(WINGS))
-                       for i, (lo, hi) in enumerate(zip(self.buildings.lo, self.buildings.hi))]
+        self.skyline = Skyline(self.buildings) if night else None
+        scene.add(sun, make_land(), self.skyline or make_streets())
+        self.blocks = self.skyline.buildings if night else {
+            i: Building(lo, hi) for i, (lo, hi) in enumerate(zip(self.buildings.lo, self.buildings.hi))}
         self.glows = [WingGlow(lo, hi) for lo, hi in zip(self.buildings.lo[:4], self.buildings.hi[:4])] if night else []
         scene.add(*self.glows)
-        scene.add(*self.blocks)
+        if not night:
+            scene.add(*self.blocks.values())
 
         lines = []
         for f in np.linspace(0, SIZE, 11):
@@ -396,7 +399,7 @@ class Viewer:
         scene.add(self.dots, self.glow, self.sight, self.streaks, self.ask)
         self.zone: Zone | None = None
         self.answers: dict[int, tuple[float, int, str | None]] = {}  # by track: when a dish last asked it, which, and the reply
-        self.glass = np.zeros(len(self.blocks), bool)
+        self.glass = np.zeros(len(self.buildings.lo), bool)
 
     def _sync(self, pool: dict, wanted, make) -> None:
         """Create objects for new ids and remove those whose id is gone. `make` gets the id."""
@@ -467,9 +470,11 @@ class Viewer:
         self.dots.geometry = gfx.Geometry(positions=points, colors=colours)
         self._update_sight_lines()
         self._update_guard()
+        if self.skyline:
+            self.skyline.update(self.now)
 
         # Buildings between the camera and the drone that it stays with turn to glass.
-        self.glass = np.zeros(len(self.blocks), bool)
+        self.glass = np.zeros(len(self.buildings.lo), bool)
         if self.chase in self.drones or self.follow is not None:
             place = self._track_position(self.follow) if self.chase is None else self._drone_pose(self.chase)[0]
             self.glass = np.isfinite(self.buildings.hits(self.camera.local.position, place[None])[0])
@@ -685,8 +690,8 @@ class Viewer:
         self.ask.visible = tracking
         for drone in self.drones.values():
             drone.local.scale = (1, 1, 1)
-        for block, glass in zip(self.blocks, self.glass):
-            block.material = block.ghost if glass and not on else block.solid
+        for i, block in self.blocks.items():
+            block.material = block.ghost if self.glass[i] and not on else block.solid
 
     # Input
 

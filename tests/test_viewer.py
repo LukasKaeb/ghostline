@@ -13,6 +13,8 @@ from autotrack.city import CHALLENGES
 from autotrack.guard import GuardView, Identity, Removal
 from autotrack.models import CONTACT, FRIEND, VERDICTS, WHITE, TrackMarker, WindStreaks
 from autotrack.obstacles import Obstacles
+from autotrack.prison import Site
+from autotrack.skyline import Skyline, free_lanes
 from autotrack.viewer import Viewer, direction, project
 
 THREAT = VERDICTS["threat"]
@@ -621,3 +623,23 @@ def test_the_prison_shows_removals_wings_and_launch_points(viewer):
     viewer._restart()
     play(viewer, 2)
     assert viewer.prison is None and np.linalg.norm(viewer.overview) > far
+
+
+def test_the_skyline_draws_every_box_and_joins_the_railway():
+    kinds = ("wing",) * 4 + ("wall",) * 4 + ("tower", "block", "deck", "deck", "pillar", "bridge", "tree")
+    lo = np.array([[450, 450 + 20 * i, 0] for i in range(4)] + [
+        [350, 350, 0], [350, 649, 0], [350, 350, 0], [649, 350, 0],
+        [100, 100, 0], [200, 100, 0], [100, 800, 12], [0, 800, 12], [98, 802, 0], [140, 110, 30], [170, 90, 4]], float)
+    hi = np.array([[480, 460 + 20 * i, 14] for i in range(4)] + [
+        [650, 351, 7], [650, 650, 7], [351, 650, 7], [650, 650, 7],
+        [140, 140, 90], [240, 140, 40], [200, 808, 18], [100, 808, 18], [102, 806, 12], [200, 116, 36], [178, 98, 12]], float)
+    skyline = Skyline(Site(lo, hi, kinds))
+    assert skyline.buildings.keys() == {*range(10), 13}  # what can turn to glass, by the number of its box
+    for i, building in skyline.buildings.items():
+        np.testing.assert_allclose(building.local.position, (lo[i] + hi[i]) / 2)
+    [(train, start, end, axis)] = skyline.trains  # two pieces make one line
+    assert axis == 0 and start < 30 and end > 170
+    for time in np.arange(0, 60, 0.5):
+        skyline.update(time)
+        assert start <= train.local.position[0] <= end and 12 < train.local.position[2] < 18
+    assert free_lanes(lo[8:10, 0], hi[8:10, 0]) == [50, 170, 620]
