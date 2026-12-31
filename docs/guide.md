@@ -160,7 +160,7 @@ Pass a scenario name to `uv run ghostline` or choose one in **Settings**. The tr
 | `outage` | Dishes go silent without notice. | The tracker reduces trust in sensors that miss expected contacts. |
 | `storm` | Crossings, clutter, bias, outliers, missed detections and an outage coincide. | Several failure modes test the same tracker at once. |
 | `guard` | Six intruders head for one building among friendly drones. | The dishes [ask drones to identify themselves](#guard-a-building) and watch where they fly. |
-| `prison` | Four drones bring parcels to a prison at night. Others only pass by. Drones close to the ground or a wall are detected 40% less often. | The dishes ask who they are, compare each course with all the places it could lead to, and [remove smugglers before the wall](#watch-a-prison-at-night). |
+| `prison` | Four drones bring parcels to a prison through the streets of a dense city at night. Others only pass by. Drones close to the ground or a wall are detected 40% less often. | The dishes ask who they are, compare each course with all the places it could lead to, and [remove smugglers before the wall](#watch-a-prison-in-the-city). |
 
 ## Use the tracker in a simulation
 
