@@ -117,7 +117,10 @@ def runs(lo, hi) -> list[tuple[np.ndarray, np.ndarray]]:
 
 
 class Skyline(gfx.Group):
-    """Everything around the drones. What is drawn is what blocks the view, except for the light."""
+    """Everything around the drones. What is drawn is what blocks the view, except for lights and tree trunks.
+
+    The railway tubes block it too. They are only clear to the spectator, to show the trains.
+    """
 
     def __init__(self, site: Site):
         super().__init__()
@@ -125,6 +128,9 @@ class Skyline(gfx.Group):
         centre, size = (lo + hi) / 2, hi - lo
         rng = np.random.default_rng(len(kinds))
         self.trains: list[tuple[gfx.Mesh, np.ndarray, np.ndarray, int]] = []
+        self.tubes: list[gfx.Mesh] = []
+        self.pane = gfx.MeshBasicMaterial(color=NEON[2], **see_through(0.07))
+        self.shell = gfx.MeshStandardMaterial(color="#35444a", roughness=0.8)
         self.lines: list[np.ndarray] = []
         self.colours: list[np.ndarray] = []
         self.prison = [Building(lo[i], hi[i], lit=kinds[i] == "wing") for i in np.flatnonzero(np.isin(kinds, ("wing", "wall")))]
@@ -210,6 +216,10 @@ class Skyline(gfx.Group):
             shown[boxes] = glass[boxes]
         self.ghosts.show(shown)
 
+    def close_tubes(self, closed: bool) -> None:
+        for tube in self.tubes:
+            tube.material = self.shell if closed else self.pane
+
     def _ground(self, a, b, centre, look, lamps) -> None:
         """The light of the city on the ground, and the yard over the streets that would run through the prison."""
         light = np.zeros((250, 250, 3))
@@ -239,12 +249,12 @@ class Skyline(gfx.Group):
             axis = int(np.argmax((hi - lo)[:2]))
             ways.append((axis, (lo + hi)[1 - axis] / 2, hi[2] + 0.4, lo[axis], hi[axis], 60))
         cars = np.array([(axis, across + 4 * way, z, start, end - start, rng.random(), way * rng.uniform(9, 17) * (1 + (z > 5)))
-                         for axis, across, z, start, end, n in ways for way in (-1, 1) for _ in range(n)]).reshape(-1, 7)
+                         for axis, across, z, start, end, n in ways for way in (-1, 1) for _ in range(n)])
         self.cars = cars
         colours = np.where(cars[:, 6:] > 0, [*gfx.Color(NEON[1]).rgb, 1], [*gfx.Color("#dfe6e8").rgb, 1])
         self.traffic = gfx.Line(
-            gfx.Geometry(positions=np.zeros((max(2, 2 * len(cars)), 3), np.float32),
-                         colors=np.repeat(colours, 2, axis=0).astype(np.float32) if len(cars) else np.zeros((2, 4), np.float32)),
+            gfx.Geometry(positions=np.zeros((2 * len(cars), 3), np.float32),
+                         colors=np.repeat(colours, 2, axis=0).astype(np.float32)),
             gfx.LineSegmentMaterial(1.0, thickness_space="world", color_mode="vertex", **see_through(0.9)))
         self.add(self.traffic)
         self.update(0)
@@ -276,7 +286,8 @@ class Skyline(gfx.Group):
         slab = gfx.Mesh(gfx.box_geometry(size[0], size[1], 1.4), gfx.MeshStandardMaterial(color="#3a4146", roughness=0.8))
         slab.local.position = (*centre[:2], lo[2] + 0.7)
         slab.cast_shadow = slab.receive_shadow = True
-        tube = gfx.Mesh(gfx.box_geometry(*size), gfx.MeshBasicMaterial(color=NEON[2], **see_through(0.07)))
+        tube = gfx.Mesh(gfx.box_geometry(*size), self.pane)
+        self.tubes.append(tube)
         tube.local.position = centre
         self._line(box_edges(size + 0.2) + centre, NEON[0], 0.55)
         self.add(slab, tube)
@@ -299,13 +310,12 @@ class Skyline(gfx.Group):
             place = np.array(train.local.position)
             place[axis] = start + min(at, 2 * (end - start) - at)
             train.local.position = place
-        if len(self.cars):
-            axis, across, height, start, length, phase, speed = self.cars.T
-            along = (phase * length + speed * time) % length
-            points = self.traffic.geometry.positions.data.reshape(-1, 2, 3)
-            row = np.arange(len(points))
-            for end, reach in enumerate((0, 4)):
-                points[row, end, axis.astype(int)] = start + np.minimum(along + reach, length)
-                points[row, end, 1 - axis.astype(int)] = across
-                points[row, end, 2] = height
-            self.traffic.geometry.positions.update_full()
+        axis, across, height, start, length, phase, speed = self.cars.T
+        along = (phase * length + speed * time) % length
+        points = self.traffic.geometry.positions.data.reshape(-1, 2, 3)
+        row = np.arange(len(points))
+        for end, reach in enumerate((0, 4)):
+            points[row, end, axis.astype(int)] = start + np.minimum(along + reach, length)
+            points[row, end, 1 - axis.astype(int)] = across
+            points[row, end, 2] = height
+        self.traffic.geometry.positions.update_full()

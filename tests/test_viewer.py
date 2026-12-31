@@ -655,6 +655,9 @@ def test_the_skyline_draws_every_box_and_joins_the_railway():
     skyline.turn_to_glass(np.arange(len(lo)) == 1)
     assert [b.material is b.ghost for b in skyline.prison] == [i == 1 for i in range(8)]
 
+    [tube] = skyline.tubes  # clear to the spectator, but it hides drones from the dishes
+    skyline.close_tubes(True)
+    assert tube.material is skyline.shell and not tube.material.alpha_mode == "blend"
     [(train, start, end, axis)] = skyline.trains  # two pieces make one line
     assert axis == 0 and start < 30 and end > 170
     for time in np.arange(0, 60, 0.5):

@@ -689,6 +689,7 @@ class Viewer:
             drone.local.scale = (1, 1, 1)
         if self.skyline:
             self.skyline.turn_to_glass(self.glass & (not on))
+            self.skyline.close_tubes(on)
         for block, glass in zip(self.blocks, self.glass):
             block.material = block.ghost if glass and not on else block.solid
 
@@ -884,13 +885,13 @@ class Viewer:
                 [(x, y)], [front] = project(camera, rect, self.drones[id].local.position)
                 if front:
                     draw_mark(paint, x, y, 7 if large else 3, "threat", ink(THREAT), 0.8)
-        if self.prison and large:  # where the smugglers took off, for the police
+        if self.prison and large:  # where the stopped smugglers were first seen
             for track, origin in self.prison.launches.items():
                 [(x, y)], [front] = project(camera, rect, np.r_[origin[:2], 1.0])
                 if front:
                     for r in (4, 9):
                         paint.add_circle((x, y), r, ink(THREAT, 0.8), thickness=1.5)
-                    self._write(paint, x + 14, y - 8, f"LAUNCH T-{track:03}", 11, ink(THREAT, 0.9), bold=True)
+                    self._write(paint, x + 14, y - 8, f"FIRST SEEN T-{track:03}", 11, ink(THREAT, 0.9), bold=True)
         labels = []  # where the events of this picture are written, so that two at one place do not overlap
         for time, name, colour, wrong, text, position in self._events():
             # The snapshot that brings an event is on screen from one step earlier. What went wrong stays for longer.
@@ -1450,9 +1451,9 @@ class Viewer:
             ("buildings", "Buildings", min(s.intruders, 1), 16, "%d"), ("dishes", "Dishes", 1, 4, "%d"), ("wind", "Wind", 0.0, 12.0, "%.0f m/s"),
         ):
             slider = imgui.slider_int if isinstance(lowest, int) else imgui.slider_float
-            imgui.begin_disabled(name in fixed)
+            if name in fixed:
+                continue
             changed, value = slider(label, getattr(s, name), lowest, highest, form, imgui.SliderFlags_.always_clamp)
-            imgui.end_disabled()
             if changed:
                 s = replace(s, **{name: value})
         imgui.begin_disabled(s.intruders + s.deliveries > 0)  # there the places are fixed

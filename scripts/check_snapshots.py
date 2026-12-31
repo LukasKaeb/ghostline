@@ -1,7 +1,7 @@
 """Hash every field of each non-prison replay. Run in the project's virtual environment.
 
 base=$(mktemp -d)
-git archive 218779b autotrack | tar -x -C "$base"
+git archive 7983198 autotrack | tar -x -C "$base"
 PYTHONPATH="$base" python scripts/check_snapshots.py > "$base/before"
 python scripts/check_snapshots.py | diff -u "$base/before" -
 """

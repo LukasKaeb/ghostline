@@ -46,7 +46,6 @@ class Site(Obstacles):
 
 
 PITCH = 1000 / 15  # a five-block square for the prison leaves a street along each wall
-LOTS = 15**2 - 5**2
 VIADUCTS = (3, 12)  # streets occupied by trains or the expressway
 
 

@@ -124,13 +124,15 @@ Dashes run from a dish to the drone it asks. The answer stands next to the track
 
 The table lists the probability that a drone is hostile and when it could arrive. A track can stay unknown at 95% while it is far away, because there is still time to ask again. Only a drone that a dish sees at that moment can be removed. The list at the top left marks a removed friend as **MISTAKE** and an intruder that got through as **BREACH**.
 
-### Watch a prison at night
+### Watch a prison in the city
 
 ```sh
 uv run --locked ghostline prison --seed 861
 ```
 
-Four smugglers bring parcels to the cell windows. Six others deliver to gardens in the village or take pictures close to the wall. The dishes stand inside the wall, and a benchmark run lasts 140 seconds.
+The prison stands in the middle of a city of about 750 boxes: stepped towers, courtyards, walkways between the towers, cranes, trees, two elevated railways and an expressway. Drones fly through the streets, so they disappear behind one building and come out behind another.
+
+Four smugglers bring parcels to the cell windows. Six others deliver near the wall or take pictures of it. The dishes stand inside the wall, and a benchmark run lasts 140 seconds.
 
 It works like [guard mode](#guard-a-building): dashes run from a dish to the drone it asks, and the table shows the last answer. A drone is removed in one of two cases:
 
@@ -139,7 +141,7 @@ It works like [guard mode](#guard-a-building): dashes run from a dish to the dro
 
 The prison's own patrol drone reports its position. The system never shoots within 30 m of it.
 
-Wings light up yellow when an unknown drone may be flying to them. Red rings mark where stopped smugglers took off. The list at the top left says how far from the wall each one was removed. It marks a removed harmless drone as **MISTAKE** and a parcel at a window as **DELIVERED**.
+Wings light up yellow when an unknown drone may be flying to them. Red rings mark where stopped smugglers were first seen. In the streets that is often far from where they took off. The list at the top left says how far from the wall each one was removed. It marks a removed harmless drone as **MISTAKE** and a parcel at a window as **DELIVERED**.
 
 ## Challenges
 
