@@ -28,7 +28,23 @@ FLIGHT_BOX = np.array([[0.0, 0, 0], [1000, 1000, 90]])
 MATCH = 30.0  # metres between a track and the drone it stands for
 
 
-def make_site(rng, houses: int = 24) -> Obstacles:
+KINDS = ("wing", "wall", "tower", "block", "deck", "pillar", "bridge", "tree")
+
+
+class Site(Obstacles):
+    """The prison and the city around it. All boxes are solid for drones and dishes alike.
+
+    kinds: one of KINDS per box. The four wings come first, then the four walls. Towers are high and blocks low.
+    A deck is a piece of the elevated railway on its pillars, and a bridge joins two buildings high up, so drones
+    can fly below both. A tree is its crown.
+    """
+
+    def __init__(self, lo, hi, kinds: tuple[str, ...]):
+        super().__init__(lo, hi)
+        self.kinds = tuple(kinds)
+
+
+def make_site(rng, houses: int = 24) -> Site:
     """Four wings, the wall around them, and a village in the west and south. The boxes are in this order."""
     long, deep = 45.0, 8.0
     centres = CENTRE + 80 * np.array([[0, 1], [1, 0], [0, -1], [-1, 0]])
@@ -45,7 +61,7 @@ def make_site(rng, houses: int = 24) -> Obstacles:
     size = rng.uniform(5, 9, (len(chosen), 2))
     lo.append(np.c_[chosen - size, np.zeros(len(chosen))])
     hi.append(np.c_[chosen + size, rng.uniform(6, 10, len(chosen))])
-    return Obstacles(np.concatenate(lo), np.concatenate(hi))
+    return Site(np.concatenate(lo), np.concatenate(hi), ("wing",) * 4 + ("wall",) * 4 + ("block",) * len(chosen))
 
 
 def outside_wall(points) -> np.ndarray:
