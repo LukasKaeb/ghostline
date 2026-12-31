@@ -174,15 +174,20 @@ def test_a_drone_that_cannot_stop_before_the_wall_is_a_threat_whatever_it_answer
 
 @pytest.mark.parametrize("position, velocity, verdict", [
     ([648, 660, 40], [9, -9, 0], "unknown"),  # passes the corner
-    ([500, 680, 40], [10, -11, 0], "threat"),  # comes in at an angle
+    ([500, 680, 40], [10, -21, 0], "threat"),  # comes in at an angle
+    ([500, 680, 40], [10, -11, 0], "unknown"),  # can still brake
     ([500, 680, 40], [5, -5, 0], "unknown"),
 ])
 def test_the_whole_way_until_it_stops_counts(watch, position, velocity, verdict):
     assert (watch.assess(0, {1: seen(position, velocity)})[1].verdict == "threat") == (verdict == "threat")
 
 
-def test_a_drone_that_stays_silent_on_its_way_to_a_wing_is_a_threat_far_away(watch):
-    assert outside_wall(fly(watch, [500, 950, 40], [500, 593, 40], reply="silent")) > 60
+def test_silence_alone_cannot_tell_a_broken_transponder_from_a_smuggler(watch):
+    assert fly(watch, [500, 950, 40], [500, 660, 40], reply="silent") is None
+
+
+def test_a_wrong_reply_can_stop_a_smuggler_in_a_brief_sighting(watch):
+    assert outside_wall(fly(watch, [500, 950, 40], [500, 593, 40], seconds=1, reply="wrong")) > 250
 
 
 @pytest.mark.parametrize("start, end", [
