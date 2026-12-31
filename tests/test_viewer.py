@@ -610,8 +610,10 @@ def test_the_prison_shows_removals_wings_and_launch_points(viewer):
     drone = min(viewer.prison.intruders)
     viewer.after = replace(viewer.after, guard=replace(
         viewer.prison, breaches=((viewer.after.time, drone),), wings={drone: 2}, scores={"breaches": 1}))
+    viewer.paused = True
     viewer.canvas.draw()
     assert viewer._events()[0][3:5] == ("DELIVERED", "a parcel reached the south wing")
+    viewer.paused = False
     for number in (1, 0):  # through a dish and back
         send(viewer, "key_down", key=str(number) if number else "Escape")
         play(viewer, 1)

@@ -72,16 +72,20 @@ def test_roles_cannot_change_what_the_system_believes_or_asks():
 
 
 def test_smugglers_are_taken_out_and_each_is_counted_once():
-    s = Session(802, challenge="prison")
+    s, outside = Session(802, challenge="prison"), 0
     for _ in range(round(90 / DT)):
-        prison = s.step().guard
-        assert not {r.track for r in prison.removals} & s.step().tracks.keys()
+        snap, flying = s.step(), {d.id: d.position for d in s.sim.targets}
+        prison = snap.guard
+        assert not {r.track for r in prison.removals} & snap.tracks.keys()
+        for r in prison.removals:
+            if r.time == snap.time and r.drone in prison.intruders:
+                outside += outside_wall(flying[r.drone]) > 0
     scores, caught = prison.scores, [r.drone for r in prison.removals if not r.friend and r.drone]
     assert len(caught) == len(set(caught)) == scores["stopped"] and set(caught) <= prison.intruders
     through = {id for _, id in prison.breaches}
     assert set(caught) | through == prison.intruders and scores["breaches"] == len(through)
-    assert scores["outside"] == sum(outside_wall(r.position) > 0 for r in prison.removals if not r.friend) >= 3
-    assert prison.launches.keys() == {r.track for r in prison.removals}
+    assert scores["outside"] == outside >= 3
+    assert prison.launches.keys() == prison.gaps.keys() == {r.track for r in prison.removals if r.drone in caught}
 
 
 def test_deliveries_and_mistakes_are_counted():
@@ -91,18 +95,29 @@ def test_deliveries_and_mistakes_are_counted():
     drones = {d.id: d for d in sim.targets}
     for d in sim.targets:
         d.start, d.position = 0.0, np.array([80.0 * d.id, 0, 50])
-    drones[b].position = np.array([500.0, 500, 40])
+    drones[a].position, drones[b].position = np.array([500.0, 651, 40]), np.array([500.0, 351, 40])
     sim.breaches.append((0.0, c))
     identities = Watch(sim.obstacles).assess(0, {id: seen(drones[id].position, [0, 0, 0]) for id in (a, b, c, other)})
     for id in (a, b, c, other):
-        sim.remove(id, drones[id].position)
-    scores = sim.view(identities, {}, []).scores
+        sim.remove(id, drones[id].position + [0, -2, 0])  # tracks are not exact. These two are on the other side of the wall
+    view = sim.view(identities, {}, [])
+    scores = view.scores
+    assert view.gaps == {a: 1, b: 0} and view.launches.keys() == {a, b}
     assert [scores[k] for k in ("stopped", "outside", "breaches", "friends_removed")] == [2, 1, 1, 1]
 
 
 def test_a_drone_that_cannot_stop_before_the_wall_is_a_threat_whatever_it_answers(watch):
     place = fly(watch, [500, 950, 40], [500, 593, 40], reply="valid")
     assert 0 < outside_wall(place) < 40
+
+
+@pytest.mark.parametrize("position, velocity, verdict", [
+    ([648, 660, 40], [9, -9, 0], "unknown"),  # passes the corner
+    ([500, 680, 40], [10, -11, 0], "threat"),  # comes in at an angle
+    ([500, 680, 40], [5, -5, 0], "unknown"),
+])
+def test_the_whole_way_until_it_stops_counts(watch, position, velocity, verdict):
+    assert (watch.assess(0, {1: seen(position, velocity)})[1].verdict == "threat") == (verdict == "threat")
 
 
 def test_a_drone_that_stays_silent_on_its_way_to_a_wing_is_a_threat_far_away(watch):

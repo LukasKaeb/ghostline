@@ -24,7 +24,7 @@ from .city import CHALLENGES, DT, HEIGHT, SIZE, Challenge, build_city
 from .flight import MAX_ROTOR_THRUST, RACING_THRUST, WEIGHT, FlightForces
 from .forecast import Paths
 from .guard import Identity
-from .prison import WINGS, PrisonView, outside_wall
+from .prison import WINGS, PrisonView
 from .models import (
     BLACK, CONTACT, DRONE_COLOURS, FRIEND, GREY, HIDDEN, VERDICTS, WHITE, WIND, Building, Drone, Station, TrackMarker,
     WindStreaks, WingGlow, Zone, make_land, make_streets, see_through)
@@ -314,20 +314,20 @@ class Viewer:
 
     def _prison_events(self) -> list[tuple]:
         prison = self.prison
-        events, served = [], {drone: time for time, drone in prison.breaches}
-        for drone, time in served.items():
+        events = []
+        for time, drone in prison.breaches:
             wing = prison.wings[drone]
             events.append((time, f"DRONE {drone}", THREAT, "DELIVERED", f"a parcel reached the {WINGS[wing].lower()}",
                            self.glows[wing].local.position))
         for r in prison.removals:
-            gap = float(outside_wall(r.position))
             if r.friend:
                 colour, wrong, text = FRIEND, "MISTAKE", "a harmless drone was removed"
             elif r.drone is None:
                 colour, wrong, text = WHITE, "MISTAKE", "nothing was there"
-            elif r.drone in served:
+            elif r.track not in prison.gaps:
                 colour, wrong, text = THREAT, None, "smuggler removed after its delivery"
             else:
+                gap = prison.gaps[r.track]
                 colour, wrong, text = THREAT, None, f"smuggler removed {gap:.0f} m before the wall" if gap else "smuggler removed over the prison"
             events.append((r.time, f"T-{r.track:03}", colour, wrong, text, r.position))
         return sorted(events, key=lambda event: -event[0])

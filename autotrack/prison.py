@@ -176,7 +176,8 @@ class Intent(Identity):
 class PrisonView(GuardView):
     """The state of prison mode after one step. A breach is a parcel at a window."""
 
-    launches: dict[int, np.ndarray] = field(default_factory=dict)  # by removed track: where it was first seen
+    launches: dict[int, np.ndarray] = field(default_factory=dict)  # by track of a stopped smuggler: where it was first seen
+    gaps: dict[int, float] = field(default_factory=dict)  # by track of a stopped smuggler: metres from the wall, in truth
     wings: dict[int, int] = field(default_factory=dict)  # by drone that got through: where it went
 
 
@@ -188,6 +189,7 @@ class PrisonFlight(GuardFlight):
         self.wings = wings
         self.homes = {d.id: d.position[:2].copy() for d in self.targets}
         self.launches: dict[int, np.ndarray] = {}
+        self.gaps: dict[int, float] = {}
 
     @property
     def patrol(self) -> np.ndarray | None:
@@ -213,11 +215,16 @@ class PrisonFlight(GuardFlight):
         """Seconds to the wall at its cruising speed."""
         return float(outside_wall(drone.position) / drone.cruise)
 
+    def remove(self, track: int, position: np.ndarray) -> None:
+        drone = self._nearest(position)
+        if drone is not None and drone.id in self.intruders - {id for _, id in self.breaches}:
+            self.gaps[track] = float(outside_wall(drone.position))
+        super().remove(track, position)
+
     def view(self, identities: dict[int, Intent], asking: dict[int, int], decisions: list[float]) -> PrisonView:
-        self.launches |= {r.track: identities[r.track].origin for r in self.removals if r.track not in self.launches}
-        served = {id: time for time, id in self.breaches}
-        caught = [r for r in self.removals if r.drone in self.intruders and r.drone not in served]
-        gaps = [float(outside_wall(r.position)) for r in caught]
+        caught = [r for r in self.removals if r.track in self.gaps]
+        self.launches |= {r.track: identities[r.track].origin for r in caught if r.track not in self.launches}
+        served, gaps = {id for _, id in self.breaches}, list(self.gaps.values())
         launch = [np.linalg.norm(self.launches[r.track][:2] - self.homes[r.drone]) for r in caught]
         scores = dict(
             stopped=len(caught), outside=sum(gap > 0 for gap in gaps), breaches=len(served),
@@ -228,7 +235,7 @@ class PrisonFlight(GuardFlight):
             launch=float(np.median(launch)) if launch else np.nan,
             decision=float(np.mean(decisions)) if decisions else np.nan)
         return PrisonView(self.building, self.reach, identities, asking, self.intruders, tuple(self.removals),
-                          tuple(self.breaches), scores, dict(self.launches), {id: self.wings[id] for id in served})
+                          tuple(self.breaches), scores, dict(self.launches), dict(self.gaps), {id: self.wings[id] for id in served})
 
 
 # How well the course of a drone fits a goal. Each second it adds up to FOCUS * (cos(angle to the goal) - 1).
@@ -241,7 +248,7 @@ DETOUR = 0.5  # legal pilots fly around the prison. So a goal behind it is this 
 LIMITS = -5.0, 4.0  # the log odds that the course can add
 CERTAIN = 3.2  # log odds that make a track a threat, 96%
 STOPPING = 2.5  # m/s^2, how hard a drone brakes. Whoever can no longer stop outside the wall is a threat
-OVERSHOOT = 2.0  # metres over the wall at which it would stop
+OVERSHOOT = 2.0  # metres inside the wall that its way must reach until then
 AIRSPACE = np.array([WALL[0], [*WALL[1, :2], FLIGHT_BOX[1, 2]]])
 
 
@@ -263,6 +270,7 @@ class Watch(Guard):
         grid = np.stack(np.meshgrid(np.arange(-150, 1200, 50), np.arange(-150, 1200, 50)), axis=-1).reshape(-1, 2)
         grid = grid[outside_wall(grid) > 0]
         self.compound = Obstacles(*WALL)
+        self.forbidden = Obstacles(WALL[0] + [OVERSHOOT, OVERSHOOT, 0], WALL[1] - [OVERSHOOT, OVERSHOOT, 0])
         self.goals = np.concatenate([*goals, grid])
         self.wing = np.r_[np.repeat(np.arange(4), 10), np.full(len(grid), -1)]
         self.prior = np.log(np.where(self.wing >= 0, DELIVERY / 40, (1 - DELIVERY) / len(grid)))
@@ -316,7 +324,8 @@ class Watch(Guard):
             odds = np.log(e.weights[2:].sum()) - np.log(e.weights[:2].sum())
             if self.policy != "replies":
                 odds += np.clip(logit(likely) - logit(DELIVERY), *LIMITS)
-                if gap == 0 or closing > 0 and closing**2 / (2 * STOPPING) - gap > OVERSHOOT:
+                stop = position + velocity * np.linalg.norm(velocity) / (2 * STOPPING)
+                if gap == 0 or not self.forbidden.clear(np.r_[position, 1.0], np.r_[stop, 1.0][None])[0]:
                     odds = max(odds, 2 * CERTAIN)  # nobody else may fly there
             hostile = 0.0 if id == ours else float(expit(odds))
             # Only a drone that is seen right now can be taken out, and never next to the prison's own.
