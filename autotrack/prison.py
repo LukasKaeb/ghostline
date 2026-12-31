@@ -22,30 +22,140 @@ CENTRE = np.array([500.0, 500.0])
 WINGS = ("North wing", "East wing", "South wing", "West wing")
 WALL = np.array([[350.0, 350, 0], [650, 650, 7]])  # what the prison wall encloses
 WING_HEIGHT = 14.0
-MAST = 18.0  # height of the dishes
-SITES = CENTRE + 110 * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])  # inside the wall, one in each corner
+MAST = 45.0  # height of the dishes
+SITES = CENTRE + 140 * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])  # inside the wall, one in each corner
 FLIGHT_BOX = np.array([[0.0, 0, 0], [1000, 1000, 90]])
 MATCH = 30.0  # metres between a track and the drone it stands for
 
 
-def make_site(rng, houses: int = 24) -> Obstacles:
-    """Four wings, the wall around them, and a village in the west and south. The boxes are in this order."""
+KINDS = ("wing", "wall", "tower", "block", "deck", "pillar", "bridge", "tree",
+         "road", "roof", "mast", "sign", "crane", "canopy")
+
+
+class Site(Obstacles):
+    """The prison and the city around it. All boxes are solid for drones and dishes alike.
+
+    kinds: one of KINDS per box. The four wings come first, then the four walls. Towers are high and blocks low.
+    A deck is a piece of the elevated railway on its pillars, and a bridge joins two buildings high up, so drones
+    can fly below both. A tree is its crown.
+    """
+
+    def __init__(self, lo, hi, kinds: tuple[str, ...]):
+        super().__init__(lo, hi)
+        self.kinds = tuple(kinds)
+
+
+PITCH = 1000 / 15  # a five-block square for the prison leaves a street along each wall
+VIADUCTS = (3, 12)  # streets occupied by trains or the expressway
+
+
+def make_site(rng) -> Site:
+    """Straight streets through the whole district, with the prison in the middle."""
     long, deep = 45.0, 8.0
     centres = CENTRE + 80 * np.array([[0, 1], [1, 0], [0, -1], [-1, 0]])
     half = np.array([[long, deep], [deep, long], [long, deep], [deep, long]])
-    lo, hi = [np.c_[centres - half, np.zeros(4)]], [np.c_[centres + half, np.full(4, WING_HEIGHT)]]
+    lo, hi = list(np.c_[centres - half, np.zeros(4)]), list(np.c_[centres + half, np.full(4, WING_HEIGHT)])
     (x0, y0, _), (x1, y1, top) = WALL
-    lo.append([[x0, y0, 0], [x0, y1 - 1.5, 0], [x0, y0, 0], [x1 - 1.5, y0, 0]])
-    hi.append([[x1, y0 + 1.5, top], [x1, y1, top], [x0 + 1.5, y1, top], [x1, y1, top]])
-    lots = np.stack(np.meshgrid(np.arange(50, 1000, 50), np.arange(50, 1000, 50)), axis=-1).reshape(-1, 2).astype(float)
-    on_road = (np.abs(lots[:, :, None] - [100, 300, 700, 900]) < 25).any(axis=(1, 2))
-    village = (lots.min(axis=1) < 300) & (np.abs(lots - CENTRE).max(axis=1) > 190)
-    lots = lots[village & ~on_road]
-    chosen = lots[rng.permutation(len(lots))[:houses]] + rng.uniform(-5, 5, (min(houses, len(lots)), 2))
-    size = rng.uniform(5, 9, (len(chosen), 2))
-    lo.append(np.c_[chosen - size, np.zeros(len(chosen))])
-    hi.append(np.c_[chosen + size, rng.uniform(6, 10, len(chosen))])
-    return Obstacles(np.concatenate(lo), np.concatenate(hi))
+    lo.extend([[x0, y0, 0], [x0, y1 - 1.5, 0], [x0, y0, 0], [x1 - 1.5, y0, 0]])
+    hi.extend([[x1, y0 + 1.5, top], [x1, y1, top], [x0 + 1.5, y1, top], [x1, y1, top]])
+    kinds = ["wing"] * 4 + ["wall"] * 4
+
+    def add(kind, a, b):
+        kinds.append(kind)
+        lo.append(a)
+        hi.append(b)
+
+    def span(kind, axis, start, end, across, half_width, bottom, top):
+        a, b = [start, across - half_width], [end, across + half_width]
+        if axis == 1:
+            a.reverse()
+            b.reverse()
+        add(kind, [*a, bottom], [*b, top])
+
+    # The rail yard is low and broad. The old town has courtyards, the business district towers.
+    towers = {}
+    for i, j in np.ndindex(15, 15):
+        if 5 <= i < 10 and 5 <= j < 10:
+            continue
+        x, y = PITCH * (np.array([i, j]) + 0.5)
+        yard = (i in (2, 3) or j in (2, 3)) and i + j < 12
+        old = i > 9 and j < 8
+        w, d = rng.uniform(14, 23, 2)
+        lot = rng.random()
+        if lot < 0.05:  # an open square
+            for dx in (-15, 0, 15):
+                add("tree", [x + dx - 4, y - 4, 3], [x + dx + 4, y + 4, rng.uniform(9, 17)])
+            continue
+        if lot < (0.13 if yard else 0.24 if old else 0.67):
+            podium = rng.uniform(14, 35)
+            add("tower", [x - w, y - d, 0], [x + w, y + d, podium])
+            tall = rng.uniform(75, 190) + (100 if lot < 0.085 else 0)
+            if w > 19 and rng.random() < 0.35:
+                for side in (-1, 1):
+                    a = x + side * w / 2
+                    add("tower", [a - 7, y - d + 3, podium], [a + 7, y + d - 3, tall])
+                    tall *= 0.72
+                continue
+            levels = np.linspace(podium, tall, rng.integers(2, 5))
+            for z, top in zip(levels, levels[1:]):
+                w, d = w - rng.uniform(1, 3), d - rng.uniform(1, 3)
+                add("tower", [x - w, y - d, z], [x + w, y + d, top])
+            towers[i, j] = len(lo) - 1
+            if rng.random() < 0.55:
+                add("mast", [x - 0.8, y - 0.8, tall], [x + 0.8, y + 0.8, tall + rng.uniform(8, 35)])
+            continue
+
+        height = rng.uniform(10, 23 if yard else 41)
+        if yard or (lot < 0.77 and not old):
+            add("block", [x - w, y - d, 0], [x + w, y + d, height])
+            if rng.random() < 0.55:
+                add("roof", [x - 8, y - 9, height], [x + 1, y - 2, height + rng.uniform(3, 8)])
+            else:
+                add("sign", [x - 11, y + d - 1, height], [x + 11, y + d, height + 10])
+        else:
+            # Leave a lane through the middle, sometimes closed at the far end.
+            end = 12 if rng.random() < 0.55 else 22
+            add("block", [x - 22, y - 22, 0], [x + end, y - 9, height])
+            if end == 12:
+                add("block", [x + end, y - 22, 0], [x + 22, y + 22, height + 5])
+            if end == 22 or rng.random() < 0.75:
+                add("block", [x - 22, y + 9, 0], [x + end, y + 22, height * 0.8])
+
+        if rng.random() < 0.07:
+            add("mast", [x - 2, y - 2, 0], [x + 2, y + 2, 68])
+            left = x - (16 if i >= 10 else 42)
+            span("crane", 0, left, left + 58, y, 2, 68, 71)
+        if j not in (3, 12) and rng.random() < 0.25:
+            curb = y - PITCH / 2 + 8
+            add("tree", [x - 3, curb - 3, 2], [x + 3, curb + 3, rng.uniform(7, 11)])
+
+    for (i, j), tower in towers.items():
+        for axis, neighbour in enumerate(((i + 1, j), (i, j + 1))):
+            a, b = tower, towers.get(neighbour)
+            if b is None or rng.random() > 0.65:
+                continue
+            z = rng.uniform(60, min(hi[a][2], hi[b][2]) - 5)
+            along = ((i, j)[1 - axis] + 0.5) * PITCH
+            # Find the setbacks at the height of the walkway.
+            while lo[a][2] > z:
+                a -= 1
+            while lo[b][2] > z:
+                b -= 1
+            span("bridge", axis, hi[a][axis], lo[b][axis], along, 3, z, z + 5)
+
+    lines = (("deck", 0, 3, 19, 6, 6), ("deck", 1, 3, 28, 6, 6), ("road", 0, 12, 36, 8, 2))
+    for kind, axis, street, z, width, depth in lines:
+        y = street * PITCH
+        for i in range(15):
+            x = (i + 0.5) * PITCH
+            span(kind, axis, i * PITCH, (i + 1) * PITCH, y, width, z, z + depth)
+            span("pillar", axis, x - 2, x + 2, y, 2, 0, z)
+
+    for j in (2, 5, 7, 9):
+        for i in (11, 12, 13):
+            x, y = (i + 0.5) * PITCH, j * PITCH
+            add("canopy", [x - 18, y - 12, 5], [x + 18, y + 12, 6])
+    return Site(lo, hi, tuple(kinds))
 
 
 def outside_wall(points) -> np.ndarray:
@@ -54,79 +164,72 @@ def outside_wall(points) -> np.ndarray:
     return np.linalg.norm(points - points.clip(WALL[0, :2], WALL[1, :2]), axis=-1)
 
 
-def _around(a: np.ndarray, b: np.ndarray, margin: float) -> list[np.ndarray]:
-    """Places to fly through from a to b without crossing the prison. Legal pilots keep out of its airspace.
+def _streets(rng, side: int) -> np.ndarray:
+    """Cross two rows of canyons on the way in. Keep turns off the viaducts."""
+    gate = rng.integers(6, 10)
+    streets = np.array([i for i in range(1, 15) if i not in VIADUCTS])
 
-    They stay `margin` metres away from the wall, or as far as a and b are.
-    """
-    margin = min(margin, outside_wall(a), outside_wall(b))
+    def turn(start):
+        gap = np.abs(streets - start)
+        return rng.choice(streets[(gap >= 2) & (gap <= 4)])
 
-    def crosses(p, q):
-        return (outside_wall(p + np.linspace(0, 1, 200)[:, None] * (q - p)) < margin - 1).any()
-
-    corners = CENTRE + (150 + margin) * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
-    if not crosses(a, b):
-        return []
-    ways = [[c] for c in corners] + [[corners[i], corners[(i + d) % 4]] for i in range(4) for d in (1, -1)]
-    ways = [w for w in ways if not any(crosses(p, q) for p, q in zip([a, *w], [*w, b]))]
-    return min(ways, key=lambda w: sum(np.linalg.norm(q - p) for p, q in zip([a, *w], [*w, b])))
+    across = turn(gate)
+    launch = turn(across)
+    outer = rng.integers(1, 3)
+    points = PITCH * np.array([[launch, outer], [across, outer], [across, 4], [gate, 4], [gate, 5]])
+    return CENTRE + (points - CENTRE) @ np.linalg.matrix_power([[0, 1], [-1, 0]], side)
 
 
-def _ground(rng, houses: np.ndarray, near: float = 330, far: float = 520, side: float | None = None) -> np.ndarray:
-    """Somewhere to take off, not on a house."""
-    while True:
-        angle = rng.uniform(-np.pi, np.pi) if side is None else side + rng.uniform(-0.6, 0.6)
-        place = CENTRE + rng.uniform(near, far) * np.array([np.cos(angle), np.sin(angle)])
-        if place.min() > 30 and place.max() < 970 and np.abs(houses - place).max(axis=1).min(initial=99) > 14:
-            return place
+def _mission(id, rng, site, start, streets, height, cruise, wing=None, courier=False) -> Drone:
+    """Both kinds of pilot use the same streets, below the trains or above the line."""
+    home = np.r_[streets[0], 1.0]
+    # Allow for rotor lag at right angles. Switching at full speed cuts through the next building.
+    way = [Leg(np.r_[p, height], hold=1.2, radius=2.5) for p in streets[:-1]]
+    if rng.random() < 0.45:
+        if height > 30:
+            roofs = (site.lo + site.hi) / 2
+            near = np.linalg.norm(roofs[:, :2] - home[:2], axis=1) < PITCH
+            pads = np.flatnonzero(near & (site.hi[:, 2] < height - 8) & (np.array(site.kinds) == "block"))
+            places = np.c_[roofs[pads, :2], site.hi[pads, 2] + 1]
+        else:
+            places = home + PITCH * np.array([[i, j, 0] for i in (-0.5, 0.5) for j in (-0.5, 0.5)])
+        free = site.inflated(5)
+        for pad in rng.permutation(places):
+            up = np.r_[pad[:2], height]
+            corner = np.r_[home[0], pad[1], height]
+            if not free.clear(way[0].place, corner[None])[0] or not free.clear(corner, up[None])[0]:
+                continue
+            if not free.clear(up, np.r_[pad[:2], pad[2] + 5][None])[0]:
+                continue
+            home = pad
+            way[:0] = [Leg(p, hold=1.2, radius=2.5) for p in (up, corner)]
+            break
+
+    gate = streets[-1]
+    inward = (gate - streets[-2]) / np.linalg.norm(gate - streets[-2])
+    if wing is not None:
+        # Climb clear of the wings before turning across the yard.
+        high = max(23, height)
+        way.append(Leg(np.r_[gate + 45 * inward, high], hold=1.0, radius=3))
+        out = np.array([[0, 1], [1, 0], [0, -1], [-1, 0]])[wing]
+        window = CENTRE + (80 + rng.choice([-13, 13])) * out + rng.uniform(-38, 38) * out[::-1]
+        job = [Leg(np.r_[window, high], hold=1.0, radius=2.5),
+               Leg(np.r_[window, rng.choice([4.0, 7.5, 11.0])], hold=rng.uniform(8, 15), radius=3),
+               Leg(np.r_[window, high], radius=4)]
+    elif courier:
+        way.append(Leg(np.r_[gate, height], hold=1.2, radius=2.5))
+        door = gate + rng.choice([-2, -1, 1, 2]) * PITCH * inward[::-1]
+        job = [Leg(np.r_[door, height], hold=1.0, radius=3), Leg(np.r_[door, 4.0], hold=6, radius=3),
+               Leg(np.r_[door, height], radius=4)]
+    else:
+        photo = gate + rng.uniform(0, 9) * inward
+        job = [Leg(np.r_[photo, height], hold=rng.uniform(5, 15), radius=3)]
+    legs = [*way, *job, *way[::-1], Leg(home, radius=2)]
+    return Drone(id, home, np.zeros(3), start=start, cruise=cruise, agility=7.0, heading=rng.uniform(-np.pi, np.pi), legs=legs)
 
 
-def _mission(id: int, rng, home, way, job, start: float, height: float, cruise: float) -> Drone:
-    """Take off, fly through `way`, do the `job` (legs), and come back the same way."""
-    home = np.asarray(home, float)
-    up = np.r_[home, height]
-    out = [Leg(np.r_[w, height], radius=20) for w in way]
-    legs = [Leg(up, radius=8), *out, *job, *out[::-1], Leg(up, radius=8), Leg(np.r_[home, 1.0], radius=2)]
-    return Drone(id, np.r_[home, 1.0], np.zeros(3), start=start, cruise=cruise, heading=rng.uniform(-np.pi, np.pi), legs=legs)
-
-
-def delivery(id: int, rng, houses, start: float, side: float | None = None) -> tuple[Drone, int]:
-    """To a cell window and home again, usually not in a straight line. Returns the drone and the wing."""
-    home, wing = _ground(rng, houses, side=side), int(rng.integers(4))
-    height = rng.uniform(25, 60)
-    along, out = np.array([[1, 0], [0, -1], [-1, 0], [0, 1]])[wing], np.array([[0, 1], [1, 0], [0, -1], [-1, 0]])[wing]
-    face = rng.choice([-1, 1])  # to the yard or to the wall
-    window = CENTRE + 80 * out + rng.uniform(-38, 38) * along + face * (8 + 5) * out
-    way = []
-    if rng.random() < 0.7:
-        straight = window - home
-        across = np.array([-straight[1], straight[0]]) / np.linalg.norm(straight)
-        way = [home + rng.uniform(0.25, 0.6) * straight + rng.uniform(-120, 120) * across]
-        if outside_wall(way[0]) < 40:
-            way = []
-    job = [Leg(np.r_[window, height], radius=6),
-           Leg(np.r_[window, rng.choice([4.0, 7.5, 11.0])], hold=rng.uniform(8, 15), radius=3),
-           Leg(np.r_[window, height], radius=8)]
-    return _mission(id, rng, home, way, job, start, height, rng.uniform(10, 15)), wing
-
-
-def parcel(id: int, rng, houses, start: float) -> Drone:
-    """From a depot outside the village to a garden and back, around the prison."""
-    depot = np.array([rng.uniform(100, 900), rng.choice([15.0, 985.0])])[:: rng.choice([-1, 1])]
-    garden = houses[rng.integers(len(houses))] + [0, 16] if len(houses) else _ground(rng, houses)
-    height = rng.uniform(25, 60)
-    job = [Leg(np.r_[garden, height], radius=6), Leg(np.r_[garden, 10.0], hold=6, radius=3), Leg(np.r_[garden, height], radius=8)]
-    return _mission(id, rng, depot, _around(depot, garden, 45), job, start, height, rng.uniform(10, 15))
-
-
-def visitor(id: int, rng, houses, start: float) -> Drone:
-    """A hobby pilot who flies straight up to the wall for a picture, or past it, and goes home."""
-    home, height = _ground(rng, houses), rng.uniform(25, 60)
-    target = home
-    while outside_wall(target) < 25 or np.linalg.norm(target - home) < 100:
-        target = CENTRE + rng.uniform(175, 260) * (lambda a: np.array([np.cos(a), np.sin(a)]))(rng.uniform(-np.pi, np.pi))
-    job = [Leg(np.r_[target, height], hold=rng.uniform(5, 15), radius=8)]
-    return _mission(id, rng, home, _around(home, target, 24), job, start, height, rng.uniform(10, 15))
+def _height(rng):
+    return rng.uniform(12, 14) if rng.random() < 0.6 else rng.uniform(45, 53)
 
 
 def patrol(id: int, rng) -> Drone:
@@ -137,23 +240,32 @@ def patrol(id: int, rng) -> Drone:
     return Drone(id, np.r_[home, 1.0], np.zeros(3), start=2.0, cruise=8.0, legs=legs)
 
 
-def make_missions(rng, site: Obstacles, deliveries: int, others: int) -> tuple[list[Drone], dict[int, int]]:
-    """The drones, and which wing each smuggler flies to. Two of them come at once, from opposite sides."""
-    houses = ((site.lo + site.hi) / 2)[8:, :2]
+def make_missions(rng, site: Site, deliveries: int, others: int) -> tuple[list[Drone], dict[int, int]]:
+    """One pair comes from opposite sides. A courier meets one of them in the outer streets."""
     drones, wings = [patrol(1, rng)], {}
-    makers = [parcel, visitor]
+    side = rng.integers(4)
+    start = rng.uniform(2, 17)
+    for i in range(deliveries):
+        if i == 1:
+            side = (side + 2) % 4
+        elif i > 1:
+            side, start = rng.integers(4), rng.uniform(2, 19)
+        streets = _streets(rng, side)
+        height, cruise = _height(rng), rng.uniform(14, 23)
+        id = len(drones) + 1
+        wings[id] = int(rng.integers(4))
+        drones.append(_mission(id, rng, site, start, streets, height, cruise, wings[id]))
+        if i == 0 and others:
+            cross = streets.copy()
+            cross[[0, 1]] = streets[[1, 0]]
+            cross[2] += cross[1] - streets[1]
+            drones.append(_mission(id + 1, rng, site, start, cross, height - 2, cruise, courier=True))
+            others -= 1
+        if i == 0:
+            start += rng.uniform(0, 4)
     for i in range(others):
-        drones.append(makers[i % 2](len(drones) + 1, rng, houses, rng.uniform(0, 70)))
-    starts = np.sort(rng.uniform(3, 45, deliveries))
-    side = rng.uniform(-np.pi, np.pi)
-    pair = rng.integers(max(1, deliveries - 1))
-    if deliveries > 1:
-        starts[pair + 1] = starts[pair] + rng.uniform(0, 4)
-    for i, start in enumerate(starts):
-        opposite = {pair: side, pair + 1: side + np.pi}.get(i) if deliveries > 1 else None
-        drone, wing = delivery(len(drones) + 1, rng, houses, start, opposite)
-        drones.append(drone)
-        wings[drone.id] = wing
+        drones.append(_mission(len(drones) + 1, rng, site, rng.uniform(0, 45), _streets(rng, rng.integers(4)),
+                               _height(rng), rng.uniform(14, 23), courier=bool(i % 2)))
     # Numbers say nothing about the job.
     names = rng.permutation(len(drones) - 1) + 2
     for drone, name in zip(drones[1:], names):
@@ -197,8 +309,8 @@ class PrisonFlight(GuardFlight):
         return next((d.position for d in self.active if d.id == 1), None)
 
     def newcomer(self) -> Drone:
-        houses = ((self.obstacles.lo + self.obstacles.hi) / 2)[8:, :2]
-        drone = parcel(len(self.targets) + 1, self.rng, houses, self.time)
+        drone = _mission(len(self.targets) + 1, self.rng, self.obstacles, self.time, _streets(self.rng, self.rng.integers(4)),
+                         _height(self.rng), self.rng.uniform(14, 23), courier=True)
         self.homes[drone.id] = drone.position[:2].copy()
         return drone
 
@@ -206,7 +318,9 @@ class PrisonFlight(GuardFlight):
         FlightSimulation.advance(self, dt)
         served = {id for _, id in self.breaches}
         for d in self.active:
-            if d.id in self.intruders - served and d.legs[0].hold and np.isfinite(d.arrived):
+            leg = d.legs[0]
+            if (d.id in self.intruders - served and np.isfinite(d.arrived)
+                    and leg.place[2] < WING_HEIGHT and outside_wall(leg.place) == 0):
                 self.breaches.append((self.time, d.id))
             if len(d.legs) == 1 and np.linalg.norm(d.position - d.legs[0].place) < 2.5:  # landed
                 self._end(d)
@@ -240,20 +354,23 @@ class PrisonFlight(GuardFlight):
 
 # How well the course of a drone fits a goal. Each second it adds up to FOCUS * (cos(angle to the goal) - 1).
 FOCUS = 12.0
-MEMORY = 0.97  # per second. Drones do not always fly straight
+MEMORY = 0.75  # per second. A turn in a canyon quickly changes the apparent destination
 DELIVERY = 0.3  # share of drones that bring something, before anything is known
 BRAKING = 5.0  # m/s^2, twice what drones use before they stop. So a drone d metres from its goal flies sqrt(5 d) at most
 STEADY = 3.0  # m/s by which the speed may differ from that
 DETOUR = 0.5  # legal pilots fly around the prison. So a goal behind it is this much less likely
-LIMITS = -5.0, 4.0  # the log odds that the course can add
+# A course along a street fits many jobs. Even silence may just mean a broken radio.
+LIMITS = -1.5, 1.8  # log odds contributed by the course
 CERTAIN = 3.2  # log odds that make a track a threat, 96%
-STOPPING = 2.5  # m/s^2, how hard a drone brakes. Whoever can no longer stop outside the wall is a threat
-OVERSHOOT = 2.0  # metres inside the wall that its way must reach until then
+STOPPING = 5.5  # m/s^2. Allow for hard braking that a smoothed velocity has yet to show
+OVERSHOOT = 4.0  # metres beyond the wall, plus twice the uncertainty in position
 AIRSPACE = np.array([WALL[0], [*WALL[1, :2], FLIGHT_BOX[1, 2]]])
 
 
 class Watch(Guard):
     """Asks drones who they are, and reads where they fly from their course. Has the map, but no access to the simulation."""
+
+    ask_interval = 0.5  # get a second answer before it disappears behind the next block
 
     def __init__(self, site: Obstacles):
         super().__init__(AIRSPACE, 0.0)
@@ -270,7 +387,6 @@ class Watch(Guard):
         grid = np.stack(np.meshgrid(np.arange(-150, 1200, 50), np.arange(-150, 1200, 50)), axis=-1).reshape(-1, 2)
         grid = grid[outside_wall(grid) > 0]
         self.compound = Obstacles(*WALL)
-        self.forbidden = Obstacles(WALL[0] + [OVERSHOOT, OVERSHOOT, 0], WALL[1] - [OVERSHOOT, OVERSHOOT, 0])
         self.goals = np.concatenate([*goals, grid])
         self.wing = np.r_[np.repeat(np.arange(4), 10), np.full(len(grid), -1)]
         self.prior = np.log(np.where(self.wing >= 0, DELIVERY / 40, (1 - DELIVERY) / len(grid)))
@@ -324,8 +440,10 @@ class Watch(Guard):
             odds = np.log(e.weights[2:].sum()) - np.log(e.weights[:2].sum())
             if self.policy != "replies":
                 odds += np.clip(logit(likely) - logit(DELIVERY), *LIMITS)
-                stop = position + velocity * np.linalg.norm(velocity) / (2 * STOPPING)
-                if gap == 0 or not self.forbidden.clear(np.r_[position, 1.0], np.r_[stop, 1.0][None])[0]:
+                # Only the component towards the wall needs to brake. A fly-by may still be fast.
+                stop = position + velocity * max(0, closing) / (2 * STOPPING)
+                margin = OVERSHOOT + 2 * track.sigma
+                if gap == 0 or np.all((WALL[0, :2] + margin < stop) & (stop < WALL[1, :2] - margin)):
                     odds = max(odds, 2 * CERTAIN)  # nobody else may fly there
             hostile = 0.0 if id == ours else float(expit(odds))
             # Only a drone that is seen right now can be taken out, and never next to the prison's own.

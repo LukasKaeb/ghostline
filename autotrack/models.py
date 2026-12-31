@@ -62,15 +62,16 @@ def contour_lines(triangles: np.ndarray, levels) -> np.ndarray:
     return np.concatenate(pairs).astype(np.float32)
 
 
-def make_streets(lanes=tuple(range(100, int(SIZE), 200)), wood: int = 0) -> gfx.Group:
+def make_streets(lanes=tuple(range(100, int(SIZE), 200)), crossing=None, trees: bool = True) -> gfx.Group:
     """Roads between the blocks, with marks and trees. Close to the ground they show how fast a drone flies.
 
-    wood: how many more trees stand together in the north-east.
+    lanes: the y of the roads along x. crossing: the x of the roads along y, the same numbers if None.
     """
     flat, dash, crown = gfx.plane_geometry(1, 1), "#aab1b4", "#30363a"
     lanes, reach = np.asarray(lanes), SIZE + 160
+    crossing = lanes if crossing is None else np.asarray(crossing)
     roads, marks = [], []
-    for turned in (False, True):
+    for turned, lanes, others in ((False, lanes, crossing), (True, crossing, lanes)):
         def place(along, across, length, width, z):
             matrix = np.diag([*((width, length) if turned else (length, width)), 1.0, 1.0])
             matrix[:3, 3] = (across, along, z) if turned else (along, across, z)
@@ -78,10 +79,10 @@ def make_streets(lanes=tuple(range(100, int(SIZE), 200)), wood: int = 0) -> gfx.
 
         roads += [place(SIZE / 2, lane, reach, 24, 0.4 + 0.1 * turned) for lane in lanes]
         marks += [place(x, lane, 9, 1.2, 0.8) for lane in lanes for x in np.arange(-70, SIZE + 80, 25)
-                  if np.abs(x - lanes).min() > 14]
+                  if np.abs(x - others).min() > 14]
     rng = np.random.default_rng(5)
-    trees = []
-    for lane in lanes:
+    crowns = []
+    for lane in lanes if trees else ():
         for x in np.arange(-60, SIZE + 70, 20):
             if np.abs(x - lanes).min() > 20:
                 for side in (-19, 19):
@@ -89,15 +90,12 @@ def make_streets(lanes=tuple(range(100, int(SIZE), 200)), wood: int = 0) -> gfx.
                     for spot in ((x, lane + side), (lane + side, x)):
                         matrix = np.diag([size, size, size, 1.0])
                         matrix[:3, 3] = (*(spot + rng.uniform(-3, 3, 2)), 6 * size)
-                        trees.append(matrix)
-    for spot in rng.uniform(730, SIZE - 20, (wood, 2)):
-        if np.abs(spot[:, None] - lanes).min() > 17:
-            matrix = np.diag([1.0, 1, rng.uniform(0.8, 1.4), 1])
-            matrix[:3, 3] = (*spot, 6 * matrix[2, 2])
-            trees.append(matrix)
+                        crowns.append(matrix)
     group = gfx.Group()
     for geometry, colour, places in (
-        (flat, "#0f1213", roads), (flat, dash, marks), (gfx.cone_geometry(4.5, 12, radial_segments=7), crown, trees)):
+        (flat, "#0f1213", roads), (flat, dash, marks), (gfx.cone_geometry(4.5, 12, radial_segments=7), crown, crowns)):
+        if not places:
+            continue
         mesh = gfx.InstancedMesh(geometry, gfx.MeshStandardMaterial(color=colour, roughness=1), len(places))
         for i, matrix in enumerate(places):
             mesh.set_matrix_at(i, matrix)
@@ -158,12 +156,12 @@ def box_edges(size) -> np.ndarray:
 class Zone(gfx.Group):
     """Guard mode: the protected building in a bright outline, and the ground that no intruder may reach."""
 
-    def __init__(self, box: np.ndarray, reach: float):
+    def __init__(self, box: np.ndarray, reach: float, fill: float = 0.16):
         super().__init__()
         self.box, self.reach = box, reach
         lo, hi = box
         size = hi - lo + 1.2
-        shell = gfx.Mesh(gfx.box_geometry(*size), gfx.MeshBasicMaterial(color=WHITE, **see_through(0.16)))
+        shell = gfx.Mesh(gfx.box_geometry(*size), gfx.MeshBasicMaterial(color=WHITE, **see_through(fill)))
         outline = gfx.Line(
             gfx.Geometry(positions=box_edges(size)), gfx.LineSegmentMaterial(2.5, color=WHITE, **see_through(0.95)))
         shell.local.position = outline.local.position = (lo + hi) / 2

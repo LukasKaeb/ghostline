@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="330" viewBox="0 0 1080 330" role="img" aria-labelledby="title description">
   <title id="title">Where 200 smugglers were stopped in 50 nights</title>
-  <desc id="description">Questions and flight path together stopped 199 of 200 smugglers before the wall and 1 over the prison, on average 110 m from the wall. Flight path only: 198 and 2, at 24 m. Questions only: 86 and 23, at 136 m, and 91 parcels were delivered.</desc>
+  <desc id="description">Questions and flight path together stopped 172 of 200 smugglers before the wall and 28 over the prison, on average 46 m from the wall. Flight path only: 168 and 32, at 13 m. Questions only: 80 and 28, at 113 m, and 92 parcels were delivered.</desc>
   <style>
     text {font-family: 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 16px; fill: #b7c5cb}
     .head {font-size: 24px; font-weight: 600; fill: #f0f3f5}
@@ -12,23 +12,25 @@
   <text x="290" y="92">200 smugglers</text>
   <text x="830" y="92">Metres before the wall</text>
   <text x="34" y="135" class="name">Questions and flight path</text>
-  <rect x="290" y="112" width="475.6" height="34" rx="3" fill="#4a90ff"/>
-  <text x="300" y="135" class="value" style="fill:#0b1013">199</text>
-  <rect x="767.6" y="112" width="2" height="34" rx="0" fill="#ffb02e"/>
-  <rect x="830" y="112" width="132" height="34" rx="3" fill="#8a979e"/><text x="974" y="135" class="value">110</text>
+  <rect x="290.0" y="112" width="411.1" height="34" rx="3" fill="#4a90ff"/>
+  <text x="300.0" y="135" class="value" style="fill:#0b1013">172</text>
+  <rect x="703.1" y="112" width="66.9" height="34" rx="3" fill="#ffb02e"/>
+  <text x="713.1" y="135" class="value" style="fill:#0b1013">28</text>
+  <rect x="830" y="112" width="55.2" height="34" rx="3" fill="#8a979e"/><text x="897.2" y="135" class="value">46</text>
   <text x="34" y="191" class="name">Flight path only</text>
-  <rect x="290" y="168" width="473.2" height="34" rx="3" fill="#4a90ff"/>
-  <text x="300" y="191" class="value" style="fill:#0b1013">198</text>
-  <rect x="765.2" y="168" width="2.8" height="34" rx="0" fill="#ffb02e"/>
-  <rect x="830" y="168" width="28.8" height="34" rx="3" fill="#8a979e"/><text x="870.8" y="191" class="value">24</text>
+  <rect x="290.0" y="168" width="401.5" height="34" rx="3" fill="#4a90ff"/>
+  <text x="300.0" y="191" class="value" style="fill:#0b1013">168</text>
+  <rect x="693.5" y="168" width="76.5" height="34" rx="3" fill="#ffb02e"/>
+  <text x="703.5" y="191" class="value" style="fill:#0b1013">32</text>
+  <rect x="830" y="168" width="15.6" height="34" rx="3" fill="#8a979e"/><text x="857.6" y="191" class="value">13</text>
   <text x="34" y="247" class="name">Questions only</text>
-  <rect x="290" y="224" width="204.4" height="34" rx="3" fill="#4a90ff"/>
-  <text x="300" y="247" class="value" style="fill:#0b1013">86</text>
-  <rect x="496.4" y="224" width="53.2" height="34" rx="3" fill="#ffb02e"/>
-  <text x="506.4" y="247" class="value" style="fill:#0b1013">23</text>
-  <rect x="551.6" y="224" width="216.4" height="34" rx="3" fill="#ff5a4a"/>
-  <text x="561.6" y="247" class="value" style="fill:#0b1013">91</text>
-  <rect x="830" y="224" width="163.2" height="34" rx="3" fill="#8a979e"/><text x="1005" y="247" class="value">136</text>
+  <rect x="290.0" y="224" width="190.4" height="34" rx="3" fill="#4a90ff"/>
+  <text x="300.0" y="247" class="value" style="fill:#0b1013">80</text>
+  <rect x="482.4" y="224" width="66.6" height="34" rx="3" fill="#ffb02e"/>
+  <text x="492.4" y="247" class="value" style="fill:#0b1013">28</text>
+  <rect x="551.0" y="224" width="219.0" height="34" rx="3" fill="#ff5a4a"/>
+  <text x="561.0" y="247" class="value" style="fill:#0b1013">92</text>
+  <rect x="830" y="224" width="135.6" height="34" rx="3" fill="#8a979e"/><text x="977.6" y="247" class="value">113</text>
   <rect x="290" y="288" width="14" height="14" rx="3" fill="#4a90ff"/><text x="312" y="300">before the wall</text>
   <rect x="450" y="288" width="14" height="14" rx="3" fill="#ffb02e"/><text x="472" y="300">over the prison</text>
   <rect x="610" y="288" width="14" height="14" rx="3" fill="#ff5a4a"/><text x="632" y="300">parcel delivered</text>

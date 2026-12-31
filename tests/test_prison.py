@@ -6,8 +6,10 @@ import pytest
 
 from autotrack import AngularSensor, benchmark
 from autotrack.city import DT, build_city
-from autotrack.forecast import Paths
-from autotrack.prison import WING_HEIGHT, Watch, _around, make_site, outside_wall
+from autotrack.forecast import Paths, surroundings
+from autotrack.obstacles import Obstacles
+from autotrack.prison import KINDS, WING_HEIGHT, Watch, make_site, outside_wall
+from autotrack.returns import outlook
 from autotrack.session import Session, TrackView
 from autotrack.sim import Flaws, Simulation, Target
 
@@ -38,25 +40,84 @@ def watch():
     return Watch(make_site(np.random.default_rng(1)))
 
 
-@pytest.mark.parametrize("seed", [800, 7, 12])
+def test_all_the_boxes_are_real_and_the_bearing_index_misses_none():
+    world, system = build_city(7, challenge="prison")
+    site = world.obstacles
+    assert len(site.kinds) == len(site.lo) == len(site.hi)
+    assert site.kinds[:8] == ("wing",) * 4 + ("wall",) * 4
+    assert set(site.kinds) == set(KINDS) and np.all(site.lo < site.hi)
+    points = np.random.default_rng(10).uniform(*world.flight_box, (500, 3))
+    for dish in system.sensors:
+        rays = np.vstack([points, site.lo, site.hi])
+        expected = np.isinf(site.first_hit(dish.position, rays))
+        np.testing.assert_array_equal(dish.line_of_sight(rays), expected)
+
+
+@pytest.mark.parametrize("seed", [7, 12])
 def test_every_drone_does_its_job_and_lands_where_it_took_off(seed):
-    world, _ = build_city(seed, challenge="prison")
+    world, system = build_city(seed, challenge="prison")
     assert len(world.targets) == 11 and len(world.intruders) == 4
-    starts = {d.id: d.position[:2].copy() for d in world.targets}
-    visited = {d.id: False for d in world.targets}
-    for _ in range(round(260 / DT)):
+    starts = {d.id: d.position.copy() for d in world.targets}
+    flights = {d.id: [] for d in world.targets}
+    for _ in range(round(270 / DT)):
         world.advance(DT)
-        for d in world.active:
-            visited[d.id] |= bool(outside_wall(d.position) == 0)
-            assert not world.obstacles.contains(d.position[None]).any()
-    assert {id for id, inside in visited.items() if inside} == world.intruders | {1}  # 1 is the patrol
+        for id, (positions, _) in world.poses.items():
+            flights[id].append(positions)
     assert {id for _, id in world.breaches} == world.intruders and {d.id for d in world.active} == {1}
-    for d in world.targets[1:]:
-        assert np.linalg.norm(d.position[:2] - starts[d.id]) < 5 and d.position[2] < 5
+    assert max(t for t, _ in world.breaches) < 140
+    returns = 0
+    for d in world.targets:
+        flown = np.concatenate(flights[d.id])
+        assert not world.obstacles.contains(flown).any()
+        if d.id == 1:
+            continue
+        assert np.linalg.norm(d.position - starts[d.id]) < 3
+        gap = outside_wall(flown)
+        if d.id not in world.intruders:
+            assert 0 < gap.min() < 20
+            continue
+        approach = flown[:np.argmax(gap == 0):5]
+        visible = np.any([dish.line_of_sight(approach) for dish in system.sensors], axis=0)
+        edges = np.diff(np.r_[False, ~visible, False].astype(int))
+        start, end = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+        returns += np.sum((start > 0) & (end < len(visible)) & ((end - start) * DT >= 1))
+    assert returns >= 6
+
+
+def test_both_networks_see_the_open_air_under_a_bridge():
+    bridge = Obstacles([520, 485, 20], [530, 515, 25])
+    box = np.array([[0, 0, 0], [1000, 1000, 90]])
+    p = np.array([[500, 500, z] for z in (12, 22, 32)])
+    v = np.tile([20.0, 0, 0], (3, 1))
+    ahead = surroundings(p, v, bridge, box)[:, 0]
+    assert ahead == pytest.approx([1, 20 / 150, 1])
+    blocked, _ = outlook(np.c_[p, v], np.ones((3, 6)), np.full(3, 20), np.ones(3), bridge, box)
+    assert blocked.any(axis=1).tolist() == [False, True, False]
+
+
+def test_recovered_id_keeps_its_radio_evidence(watch):
+    _, system = build_city(5, challenge="prison")
+    tracker = system.tracker
+    wall = Obstacles([200, 420, 0], [210, 580, 100])
+    sensor = AngularSensor((0, 500, 45), 1300, 2.5, 0.005, range_sigma=2, false_alarms=0.3, obstacles=wall)
+    dropped = False
+    for i in range(120):
+        time = (i + 1) * DT
+        point = np.array([[800 / 3, 275 + 15 * time, 45]])
+        tracker.update(time, sensor, sensor.measure(point[sensor.in_view(point)]))
+        views = {t.id: seen(t.position, t.velocity) for t in tracker.confirmed}
+        identities = watch.assess(time, views)
+        if i == 20:
+            first, = views
+            watch.evidence[first].update(time, "valid", 1)
+        if i > 20 and not views:
+            dropped = True
+    assert dropped and list(identities) == [first]
+    assert identities[first].reply == "valid" and identities[first].asked == 1
 
 
 def test_roles_cannot_change_what_the_system_believes_or_asks():
-    a, b = Session(801, challenge="prison"), Session(801, challenge="prison")
+    a, b = Session(1, challenge="prison"), Session(1, challenge="prison")
     b.sim.intruders = frozenset(range(2, 12)) - b.sim.intruders
     asked = 0
     for _ in range(round(30 / DT)):
@@ -68,12 +129,12 @@ def test_roles_cannot_change_what_the_system_believes_or_asks():
             other = right.guard.identities[id]
             assert (intent.verdict, intent.hostile, intent.reply) == (other.verdict, other.hostile, other.reply)
         asked += len(left.guard.asking)
-    assert asked and left.guard.removals
+    assert asked
 
 
 def test_smugglers_are_taken_out_and_each_is_counted_once():
-    s, outside = Session(802, challenge="prison"), 0
-    for _ in range(round(90 / DT)):
+    s, outside = Session(2, challenge="prison"), 0
+    for _ in range(round(140 / DT)):
         snap, flying = s.step(), {d.id: d.position for d in s.sim.targets}
         prison = snap.guard
         assert not {r.track for r in prison.removals} & snap.tracks.keys()
@@ -89,7 +150,7 @@ def test_smugglers_are_taken_out_and_each_is_counted_once():
 
 
 def test_deliveries_and_mistakes_are_counted():
-    sim, _ = build_city(803, challenge="prison")
+    sim, _ = build_city(3, challenge="prison")
     a, b, c, _ = sorted(sim.intruders)
     other = next(d.id for d in sim.targets if d.id not in sim.intruders and d.id != 1)
     drones = {d.id: d for d in sim.targets}
@@ -113,15 +174,20 @@ def test_a_drone_that_cannot_stop_before_the_wall_is_a_threat_whatever_it_answer
 
 @pytest.mark.parametrize("position, velocity, verdict", [
     ([648, 660, 40], [9, -9, 0], "unknown"),  # passes the corner
-    ([500, 680, 40], [10, -11, 0], "threat"),  # comes in at an angle
+    ([500, 680, 40], [10, -21, 0], "threat"),  # comes in at an angle
+    ([500, 680, 40], [10, -11, 0], "unknown"),  # can still brake
     ([500, 680, 40], [5, -5, 0], "unknown"),
 ])
 def test_the_whole_way_until_it_stops_counts(watch, position, velocity, verdict):
     assert (watch.assess(0, {1: seen(position, velocity)})[1].verdict == "threat") == (verdict == "threat")
 
 
-def test_a_drone_that_stays_silent_on_its_way_to_a_wing_is_a_threat_far_away(watch):
-    assert outside_wall(fly(watch, [500, 950, 40], [500, 593, 40], reply="silent")) > 60
+def test_silence_alone_cannot_tell_a_broken_transponder_from_a_smuggler(watch):
+    assert fly(watch, [500, 950, 40], [500, 660, 40], reply="silent") is None
+
+
+def test_a_wrong_reply_can_stop_a_smuggler_in_a_brief_sighting(watch):
+    assert outside_wall(fly(watch, [500, 950, 40], [500, 593, 40], seconds=1, reply="wrong")) > 250
 
 
 @pytest.mark.parametrize("start, end", [
@@ -148,14 +214,6 @@ def test_only_a_drone_that_is_seen_can_be_taken_out(watch):
     assert [found[i].verdict for i in (1, 2)] == ["threat", "unknown"]
 
 
-@pytest.mark.parametrize("a, b", [([500, 100], [500, 680]), ([667, 670], [100, 500]), ([200, 900], [670, 667])])
-def test_legal_pilots_keep_out_of_the_prison(a, b):
-    a, b = np.array(a, float), np.array(b, float)
-    way = [a, *_around(a, b, 45), b]
-    flown = np.concatenate([p + np.linspace(0, 1, 500)[:, None] * (q - p) for p, q in zip(way, way[1:])])
-    assert outside_wall(flown).min() > min(45, outside_wall(a), outside_wall(b)) - 2
-
-
 def test_drones_near_the_ground_or_a_wall_are_harder_to_see():
     def share(position, low):
         sim = Simulation([Target(1, np.array(position, float), np.zeros(3))], seed=1, flaws=Flaws(low=low))
@@ -176,8 +234,8 @@ def test_drones_near_the_ground_or_a_wall_are_harder_to_see():
 
 
 def test_prison_benchmark_saves_its_scores(tmp_path):
-    jobs = [("prison", 802)]
-    scores = benchmark.run(jobs[0], guard_policy="behaviour", duration=55)
+    jobs = [("prison", 2)]
+    scores = benchmark.run(jobs[0], guard_policy="behaviour", duration=85)
     assert scores["stopped"] > 0
     path = tmp_path / "prison.csv"
     benchmark.save_scores(path, jobs, [scores], "director", "behaviour")

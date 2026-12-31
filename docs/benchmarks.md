@@ -110,17 +110,21 @@ The table uses seeds 325–374, which were run once after everything was fixed. 
 
 ### Who gets to the prison
 
-Four smugglers and six harmless drones per night, 140 simulated seconds, seeds 950–999. They were run once after everything was fixed. Transponders fail and lie as often as in guard mode.
+Four smugglers and six harmless drones per night in the middle of a city, 140 simulated seconds, seeds 2000–2049. They were run once after everything was fixed. Transponders fail and lie as often as in guard mode.
 
 | What the system may use | Stopped before the wall | Stopped over the prison | Delivered | Harmless removed | Mean distance |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Questions and flight path | 199 / 200 | 1 | 0 | 1 | 110 m |
-| Flight path only | 198 / 200 | 2 | 0 | 1 | 24 m |
-| Questions only | 86 / 200 | 23 | 91 | 0 | 136 m |
+| Questions and flight path | 172 / 200 | 28 | 0 | 5 / 300 | 46 m |
+| Flight path only | 168 / 200 | 32 | 0 | 1 / 300 | 13 m |
+| Questions only | 80 / 200 | 28 | 92 | 1 / 300 | 113 m |
 
-The mean distance is from the wall and counts the stopped smugglers. The flight path includes the last resort: a drone that is over the wall, or can no longer brake before it, is removed. That rule makes sure that hardly any smuggler gets in. The questions make it early. The launch point of a smuggler was typically found to within about 4 m.
+The mean distance is from the wall. It counts the stopped smugglers, and one that was stopped over the prison counts as 0 m. The flight path includes the last resort: a drone that is over the wall, or can no longer brake before it, is removed. That rule makes sure that no smuggler gets to a window. The questions make it earlier, but they cost a few more harmless drones.
 
-This is easier than reality. Harmless drones never cross the wall here, and their planned routes stay at least 24 m away from it, so a hobby pilot who strays over a real prison would be removed too. Echoes from walls are only modelled as 40% fewer detections within 12 m of the ground or a wall. The system also knows how often transponders fail or lie in this simulation.
+The city makes this hard. On seeds 100–139, no dish could see a smuggler for 44% of its way in, in 4 to 5 gaps of at least a second. Half of the gaps last longer than 2.75 s and one in ten longer than 14 s. In the test, the tracker kept the ID through 338 gaps and lost it in 209. Before, the prison stood in open country, and 199 of 200 smugglers were stopped before the wall, 110 m away on average.
+
+With the tracking and the rules of the open country, the system removed 146 of 180 harmless drones in this city (seeds 140–169). With the present ones it removed none there, but it stopped 106 smugglers before the wall instead of 110.
+
+This is still easier than reality. Harmless drones never cross the wall here, so a hobby pilot who strays over a real prison would be removed too. Echoes from walls are only modelled as 40% fewer detections within 12 m of the ground or a wall. The system also knows the map, and how often transponders fail or lie in this simulation.
 
 ### How to read the scores
 
@@ -145,7 +149,7 @@ uv run --locked --python 3.12 python -m autotrack.benchmark city --seeds 201-224
 uv run --locked --python 3.12 python -m autotrack.benchmark city maze fast storm --seeds 201-224 --jobs 8 --placed --csv placed.csv
 uv run --locked --python 3.12 python -m autotrack.benchmark crossing swarm evasive crowd clutter weak glint misaligned outage --seeds 201-212 --jobs 8 --placed --csv placed-others.csv
 uv run --locked --python 3.12 python -m autotrack.benchmark guard --seeds 325-374 --jobs 8 --csv guard.csv
-uv run --locked --python 3.12 python -m autotrack.benchmark prison --seeds 950-999 --jobs 8 --csv prison.csv
+uv run --locked --python 3.12 python -m autotrack.benchmark prison --seeds 2000-2049 --jobs 8 --csv prison.csv
 ```
 
 The bundled `guard.csv` and `prison.csv` also hold the runs with `--guard-policy behaviour` and `--guard-policy replies`.

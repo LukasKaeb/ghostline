@@ -215,6 +215,8 @@ class Evidence:
 class Guard:
     """Track evidence and scan choices. Has no access to the simulation or scoring."""
 
+    ask_interval = 1.0
+
     def __init__(self, building: np.ndarray, reach: float):
         self.building, self.reach = building, reach
         self.evidence: dict[int, Evidence] = {}
@@ -243,7 +245,7 @@ class Guard:
                 continue
             e = self.evidence[t.id]
             # Once it almost certainly has no working radio, asking again tells little.
-            if time - e.last < 1 or e.weights[1:3].sum() > 0.98:
+            if time - e.last < self.ask_interval or e.weights[1:3].sum() > 0.98:
                 continue
             if identity.verdict == "friend" and identity.danger < 0.3:
                 continue

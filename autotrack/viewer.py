@@ -25,6 +25,7 @@ from .flight import MAX_ROTOR_THRUST, RACING_THRUST, WEIGHT, FlightForces
 from .forecast import Paths
 from .guard import Identity
 from .prison import WINGS, PrisonView
+from .skyline import Skyline
 from .models import (
     BLACK, CONTACT, DRONE_COLOURS, FRIEND, GREY, HIDDEN, VERDICTS, WHITE, WIND, Building, Drone, Station, TrackMarker,
     WindStreaks, WingGlow, Zone, make_land, make_streets, see_through)
@@ -346,7 +347,7 @@ class Viewer:
             self.zone = None
         if guard is not None:
             if self.zone is None:
-                self.zone = Zone(guard.building, guard.reach)
+                self.zone = Zone(guard.building, guard.reach, 0.03 if self.prison else 0.16)
                 self.scene.add(self.zone)
             self.zone.alarm(any(0 <= self.now - time + DT < 2 * EFFECT for time, _ in guard.breaches))
         if self.prison:
@@ -367,12 +368,11 @@ class Viewer:
         night = self.prison is not None
         if night:
             sun.intensity = 0.9
-        scene.add(sun, make_land(), make_streets((100, 300, 700, 900), wood=260) if night else make_streets())
-        self.blocks = [Building(lo, hi, lit=night and i < len(WINGS))
-                       for i, (lo, hi) in enumerate(zip(self.buildings.lo, self.buildings.hi))]
+        self.skyline = Skyline(self.buildings) if night else None
+        scene.add(sun, make_land(), self.skyline or make_streets())
+        self.blocks = [] if night else [Building(lo, hi) for lo, hi in zip(self.buildings.lo, self.buildings.hi)]
         self.glows = [WingGlow(lo, hi) for lo, hi in zip(self.buildings.lo[:4], self.buildings.hi[:4])] if night else []
-        scene.add(*self.glows)
-        scene.add(*self.blocks)
+        scene.add(*self.blocks, *self.glows)
 
         lines = []
         for f in np.linspace(0, SIZE, 11):
@@ -396,7 +396,7 @@ class Viewer:
         scene.add(self.dots, self.glow, self.sight, self.streaks, self.ask)
         self.zone: Zone | None = None
         self.answers: dict[int, tuple[float, int, str | None]] = {}  # by track: when a dish last asked it, which, and the reply
-        self.glass = np.zeros(len(self.blocks), bool)
+        self.glass = np.zeros(len(self.buildings.lo), bool)
 
     def _sync(self, pool: dict, wanted, make) -> None:
         """Create objects for new ids and remove those whose id is gone. `make` gets the id."""
@@ -467,9 +467,11 @@ class Viewer:
         self.dots.geometry = gfx.Geometry(positions=points, colors=colours)
         self._update_sight_lines()
         self._update_guard()
+        if self.skyline:
+            self.skyline.update(self.now)
 
         # Buildings between the camera and the drone that it stays with turn to glass.
-        self.glass = np.zeros(len(self.blocks), bool)
+        self.glass = np.zeros(len(self.buildings.lo), bool)
         if self.chase in self.drones or self.follow is not None:
             place = self._track_position(self.follow) if self.chase is None else self._drone_pose(self.chase)[0]
             self.glass = np.isfinite(self.buildings.hits(self.camera.local.position, place[None])[0])
@@ -594,7 +596,9 @@ class Viewer:
             self.camera.look_at(position)
             self.camera.fov = LENS
             return
-        ahead = np.array([*self.course[:2], 0.3 * self.course[2]]) + 1e-3
+        ahead = np.array([*self.course[:2], 0]) + (1e-3, 1e-3, 0)
+        steepest = np.linalg.norm(ahead) / 2  # a drone that takes off is not seen from below the ground
+        ahead[2] = np.clip(0.3 * self.course[2], -steepest, steepest)
         ahead /= np.linalg.norm(ahead)
         self.camera.local.position = position - 26 * ahead + (0, 0, 9)
         self.camera.look_at(position + 25 * ahead)
@@ -625,11 +629,15 @@ class Viewer:
         distance = np.linalg.norm(offset)
         if self.goal_distance is not None:
             offset *= 1 + (self.goal_distance / distance - 1) * ease
-            arrived = np.linalg.norm(goal - target) < 5 and abs(self.goal_distance / distance - 1) < 0.02
+            # Coming from a chase, the camera is between the houses. It has to rise above them.
+            missing = max(0, 0.4 * distance - offset[2])
+            offset[2] += missing * ease
+            arrived = np.linalg.norm(goal - target) < 5 and abs(self.goal_distance / distance - 1) < 0.02 and missing < 1
             if arrived:
                 self.goal_distance = None
         target = target + (goal - target) * ease
         self.camera.local.position = target + offset
+        self.camera.look_at(target)
         self.controller.target = target
 
     def _thumbnails(self) -> list[tuple[float, float, float, float]]:
@@ -685,6 +693,9 @@ class Viewer:
         self.ask.visible = tracking
         for drone in self.drones.values():
             drone.local.scale = (1, 1, 1)
+        if self.skyline:
+            self.skyline.turn_to_glass(self.glass & (not on))
+            self.skyline.close_tubes(on)
         for block, glass in zip(self.blocks, self.glass):
             block.material = block.ghost if glass and not on else block.solid
 
@@ -880,13 +891,13 @@ class Viewer:
                 [(x, y)], [front] = project(camera, rect, self.drones[id].local.position)
                 if front:
                     draw_mark(paint, x, y, 7 if large else 3, "threat", ink(THREAT), 0.8)
-        if self.prison and large:  # where the smugglers took off, for the police
+        if self.prison and large:  # where the stopped smugglers were first seen
             for track, origin in self.prison.launches.items():
                 [(x, y)], [front] = project(camera, rect, np.r_[origin[:2], 1.0])
                 if front:
                     for r in (4, 9):
                         paint.add_circle((x, y), r, ink(THREAT, 0.8), thickness=1.5)
-                    self._write(paint, x + 14, y - 8, f"LAUNCH T-{track:03}", 11, ink(THREAT, 0.9), bold=True)
+                    self._write(paint, x + 14, y - 8, f"FIRST SEEN T-{track:03}", 11, ink(THREAT, 0.9), bold=True)
         labels = []  # where the events of this picture are written, so that two at one place do not overlap
         for time, name, colour, wrong, text, position in self._events():
             # The snapshot that brings an event is on screen from one step earlier. What went wrong stays for longer.
@@ -1446,9 +1457,9 @@ class Viewer:
             ("buildings", "Buildings", min(s.intruders, 1), 16, "%d"), ("dishes", "Dishes", 1, 4, "%d"), ("wind", "Wind", 0.0, 12.0, "%.0f m/s"),
         ):
             slider = imgui.slider_int if isinstance(lowest, int) else imgui.slider_float
-            imgui.begin_disabled(name in fixed)
+            if name in fixed:
+                continue
             changed, value = slider(label, getattr(s, name), lowest, highest, form, imgui.SliderFlags_.always_clamp)
-            imgui.end_disabled()
             if changed:
                 s = replace(s, **{name: value})
         imgui.begin_disabled(s.intruders + s.deliveries > 0)  # there the places are fixed

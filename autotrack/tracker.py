@@ -78,12 +78,13 @@ class Tracker:
     detection is then not enough: it starts a new track. Once that is confirmed, it gets the id of the
     lost target, if it is much more likely that this one came here unseen than that a new one turned up.
     returns: knows from experience where fast hidden targets turn up again. Otherwise the motion model decides.
+    paths, max_missed: how many paths and past scans to consider when checking a possible return.
     """
 
     def __init__(
         self, motion: Kinematic | Switching, lost_sigma: float, confirm_score: float = 9.0, confirm_hits: int = 3,
         delete_score: float = -3.0, max_score: float = 12.0, gate_probability: float = 0.999, coast_time: float = 1.0,
-        returns: Returns | None = None,
+        returns: Returns | None = None, paths: int = PATHS, max_missed: int = MAX_MISSED,
     ):
         self.motion = motion
         self.lost_sigma = lost_sigma
@@ -94,6 +95,7 @@ class Tracker:
         self.gate_probability = gate_probability
         self.coast_time = coast_time
         self.returns = returns
+        self.paths, self.max_missed = paths, max_missed
         self.calibration = Calibration(float(np.max(motion.prior_sigmas[0])))
         self.tracks: list[Track] = []
         self.time: float | None = None
@@ -145,7 +147,7 @@ class Tracker:
             view = sensor.snapshot()
             for t in unseen:
                 t.missed.append((time, view))
-                if len(t.missed) > MAX_MISSED:
+                if len(t.missed) > self.max_missed:
                     del t.missed[::2]
         self._take_over_ids(unseen, [t for t in self.tracks if t.confirmed and t not in known])
         self.tracks = [t for t in self.tracks if t.score > self.delete_score]
@@ -237,7 +239,7 @@ class Tracker:
         """
         rng = np.random.default_rng(0)  # runs are repeatable
         (start, spread), now, n = old.observed.moments(), old.last_seen, len(x)
-        X, total = np.tile(start, (2, len(models), PATHS, 1)), np.zeros((2, len(models)))
+        X, total = np.tile(start, (2, len(models), self.paths, 1)), np.zeros((2, len(models)))
         for time, view in old.missed:
             if time >= until:
                 break
@@ -251,13 +253,13 @@ class Tracker:
                     free[0] += (x - free[0] @ F) @ gain.T
                     for k, cov in enumerate((Q - gain @ C.T, Q)):
                         values, axes = np.linalg.eigh(cov)
-                        X[k, m] = free[k] + rng.normal(size=(PATHS, n)) * np.sqrt(values.clip(0)) @ axes.T
+                        X[k, m] = free[k] + rng.normal(size=(self.paths, n)) * np.sqrt(values.clip(0)) @ axes.T
                 now, spread = time, np.zeros((n, n))
             missed = 1 - view.detection_probability(X.reshape(-1, n)).reshape(X.shape[:-1])
             if missed.min() < 1:
                 total += np.log(missed.mean(axis=-1))
                 for run in np.ndindex(total.shape):
-                    X[run] = X[run][rng.choice(PATHS, PATHS, p=missed[run] / missed[run].sum())]
+                    X[run] = X[run][rng.choice(self.paths, self.paths, p=missed[run] / missed[run].sum())]
         return total
 
     @staticmethod

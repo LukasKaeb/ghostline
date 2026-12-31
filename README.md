@@ -89,15 +89,15 @@ Try it with `uv run --locked ghostline guard --seed 805`.
 
 ## Who is flying to the prison?
 
-Drones around prisons are a real problem: England and Wales counted [1,712 drone incidents](https://www.gov.uk/government/statistics/hmpps-annual-digest-april-2024-to-march-2025/hmpps-annual-digest-2024-to-2025--2) in the year to March 2025. In prison mode, four smugglers carry parcels to the cell windows at night, while six harmless drones fly nearby. The dishes have to find the smugglers and have them taken out before they reach the wall.
+Drones around prisons are a real problem: England and Wales counted [1,712 drone incidents](https://www.gov.uk/government/statistics/hmpps-annual-digest-april-2024-to-march-2025/hmpps-annual-digest-2024-to-2025--2) in the year to March 2025. In prison mode, the prison stands in the middle of a dense city at night. Four smugglers carry parcels to the cell windows, while six harmless drones fly nearby. They all fly through the streets, vanish behind towers and railways and come out somewhere else: on the way in, no dish can see a smuggler for about 44% of the time. The dishes have to find the smugglers and have them taken out before they reach the wall.
 
-![Prison 861 at night. Three smugglers have been removed 158 to 253 m before the wall, and red rings mark where they took off. A dish just got a wrong answer from the third.](docs/assets/prison.png)
+![Prison 11 in the city at night. Three smugglers have been removed 217, 19 and 84 m before the wall, and red rings mark where they were first seen. A dish just got a wrong answer from the third.](docs/assets/prison.png)
 
-As in guard mode, the system asks drones who they are and watches where they fly. A drone that can no longer stop before the wall is removed whatever it answers. In 50 nights that played no part in the tuning, it stopped **all 200 smugglers, 199 of them before the wall** and 110 m away on average. One harmless drone was removed by mistake.
+As in guard mode, the system asks drones who they are and watches where they fly. A drone that can no longer stop before the wall is removed whatever it answers. In 50 nights that played no part in the tuning, it stopped **all 200 smugglers, 172 of them before the wall**, and 46 m away from it on average. It removed 5 of 300 harmless drones by mistake.
 
-![Of 200 smugglers, questions and flight path stopped 199 before the wall, 110 m away on average. Flight path only: 198, at 24 m. Questions only: 86, and 91 parcels were delivered.](docs/assets/prison.svg)
+![Of 200 smugglers, questions and flight path stopped 172 before the wall, 46 m away on average. Flight path only: 168, at 13 m. Questions only: 80, and 92 parcels were delivered.](docs/assets/prison.svg)
 
-The simulation is kinder than reality: harmless pilots here never cross the wall. Try it with `uv run --locked ghostline prison --seed 861`.
+The simulation is kinder than reality: harmless pilots here never cross the wall. Try it with `uv run --locked ghostline prison --seed 11`.
 
 ## How it works
 

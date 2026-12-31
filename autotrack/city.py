@@ -68,7 +68,7 @@ CHALLENGES = {
     "misaligned": Challenge("Dishes that point slightly wrong", flaws=Flaws(bias=2.5)),
     "outage": Challenge("Dishes that fail unnoticed", flaws=Flaws(outages=((0, 15, 45), (2, 40, 70)))),
     "guard": Challenge("Guard a building", drones=4, arrivals=1, racing=0.5, placed=True, intruders=6, reach=40),
-    "prison": Challenge("Prison at night", drones=6, arrivals=0, buildings=24, deliveries=4, seconds=140, flaws=Flaws(low=0.4)),
+    "prison": Challenge("Urban prison at night", drones=6, arrivals=0, deliveries=4, seconds=140, flaws=Flaws(low=0.4)),
     "storm": Challenge(
         "A bit of everything", drones=8, arrivals=2, formation="pairs", cruise=(12, 20), patience=8,
         flaws=Flaws(pd=0.7, false_alarms=1, bias=1.2, glint=0.05, merge=2, outages=((1, 25, 45),))),
@@ -177,7 +177,7 @@ def build_city(
 ) -> tuple[FlightSimulation, TrackingSystem]:
     rng, c = np.random.default_rng(seed), CHALLENGES.get(challenge, challenge)
     if c.deliveries:
-        buildings = prison.make_site(rng, c.buildings)
+        buildings = prison.make_site(rng)
         drones, wings = prison.make_missions(rng, buildings, c.deliveries, c.drones)
     else:
         buildings, drones = _city(rng, c)
@@ -196,15 +196,23 @@ def build_city(
             slew_rate=np.radians(90), pointing=(azimuth, 0.2), pd=0.9, false_alarms=0.3, obstacles=buildings)
         for x, y, azimuth in sites
     ]
-    top = prison.FLIGHT_BOX[1, 2] if c.deliveries else 300
-    director = director_type([[0, 0, 0], [SIZE, SIZE, top]], cells=12, aims=5)
     # Drones climb slowly. Gusts hardly move them off a straight course, but a turn soon changes all of the velocity.
     speed = (10.0, 10.0, 3.0)
-    motion = Switching(Kinematic(3, 0.5, (speed,)), Wandering(3, (7.0, 7.0, 2.0), (speed,), memory=4.0))
-    # Beyond 40 m the tracker no longer knows which street the drone is in.
-    tracker = Tracker(motion, lost_sigma=40, returns=Returns(buildings, flight_box))
+    returns = Returns(buildings, flight_box)
+    if c.deliveries:
+        # Frequent corners shorten the straight runs. Several drones may reappear in the same scan,
+        # so bound the work of replaying each gap.
+        director = director_type(flight_box, cells=8, aims=5, lookahead=1.5, arrival_rate=0.4)
+        motion = Switching(Kinematic(3, 1.5, (speed,)), Wandering(3, (5.0, 5.0, 2.0), (speed,), memory=4.0), times=(5.0, 4.0))
+        tracker = Tracker(motion, lost_sigma=40, confirm_hits=2, coast_time=3.0, returns=returns, paths=32, max_missed=24)
+    else:
+        director = director_type([[0, 0, 0], [SIZE, SIZE, 300]], cells=12, aims=5)
+        motion = Switching(Kinematic(3, 0.5, (speed,)), Wandering(3, (7.0, 7.0, 2.0), (speed,), memory=4.0))
+        tracker = Tracker(motion, lost_sigma=40, returns=returns)
     wind = c.wind * np.array([1, 0.375, 0])
     if c.deliveries:
+        for dish in dishes:
+            buildings.index(dish.position)
         sim = prison.PrisonFlight(drones, buildings, flight_box, seed=seed, wind=wind, flaws=c.flaws, wings=wings)
     elif c.intruders:
         goal = protected(buildings)
