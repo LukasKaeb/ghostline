@@ -6,8 +6,10 @@ import pytest
 
 from autotrack import AngularSensor, benchmark
 from autotrack.city import DT, build_city
-from autotrack.forecast import Paths
+from autotrack.forecast import Paths, surroundings
+from autotrack.obstacles import Obstacles
 from autotrack.prison import KINDS, WING_HEIGHT, Watch, make_site, outside_wall
+from autotrack.returns import outlook
 from autotrack.session import Session, TrackView
 from autotrack.sim import Flaws, Simulation, Target
 
@@ -80,6 +82,17 @@ def test_every_drone_does_its_job_and_lands_where_it_took_off(seed):
         start, end = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
         returns += np.sum((start > 0) & (end < len(visible)) & ((end - start) * DT >= 1))
     assert returns >= 6
+
+
+def test_both_networks_see_the_open_air_under_a_bridge():
+    bridge = Obstacles([520, 485, 20], [530, 515, 25])
+    box = np.array([[0, 0, 0], [1000, 1000, 90]])
+    p = np.array([[500, 500, z] for z in (12, 22, 32)])
+    v = np.tile([20.0, 0, 0], (3, 1))
+    ahead = surroundings(p, v, bridge, box)[:, 0]
+    assert ahead == pytest.approx([1, 20 / 150, 1])
+    blocked, _ = outlook(np.c_[p, v], np.ones((3, 6)), np.full(3, 20), np.ones(3), bridge, box)
+    assert blocked.any(axis=1).tolist() == [False, True, False]
 
 
 def test_roles_cannot_change_what_the_system_believes_or_asks():

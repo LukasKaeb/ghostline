@@ -32,8 +32,10 @@ def outlook(
     """What the network sees, per row: which places around the last sighting are blocked, and plain numbers."""
     turn = to_heading(states[:, 3:])[:, :2, :2]
     places = (_GRID @ turn + states[:, None, :2])[:, :, None]
-    tall = buildings.hi[:, 2] > states[:, None, None, 2]
-    inside = ((places >= buildings.lo[:, :2]) & (places <= buildings.hi[:, :2])).all(axis=-1) & tall
+    z = states[:, None, None, 2]
+    inside = (buildings.lo[:, 2] <= z.clip(0)) & (z < buildings.hi[:, 2])
+    for axis in (0, 1):
+        inside = inside & (places[..., axis] >= buildings.lo[:, axis]) & (places[..., axis] <= buildings.hi[:, axis])
     outside = ((places[:, :, 0] < box[0, :2]) | (places[:, :, 0] > box[1, :2])).any(axis=-1)
     speed = np.linalg.norm(states[:, 3:5], axis=1)
     top = np.maximum(top_speeds, np.linalg.norm(states[:, 3:], axis=1))
