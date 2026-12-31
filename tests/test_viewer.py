@@ -594,7 +594,7 @@ def test_the_real_guard_engine_runs_in_the_viewer(viewer):
 
 
 def test_the_prison_shows_removals_wings_and_launch_points(viewer):
-    viewer.seed, viewer.setup = 802, CHALLENGES["prison"]
+    viewer.seed, viewer.setup = 7, CHALLENGES["prison"]
     viewer._restart()
     play(viewer, 2)
     assert viewer.prison and viewer.zone is not None
