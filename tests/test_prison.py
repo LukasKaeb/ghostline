@@ -95,6 +95,27 @@ def test_both_networks_see_the_open_air_under_a_bridge():
     assert blocked.any(axis=1).tolist() == [False, True, False]
 
 
+def test_recovered_id_keeps_its_radio_evidence(watch):
+    _, system = build_city(5, challenge="prison")
+    tracker = system.tracker
+    wall = Obstacles([200, 420, 0], [210, 580, 100])
+    sensor = AngularSensor((0, 500, 45), 1300, 2.5, 0.005, range_sigma=2, false_alarms=0.3, obstacles=wall)
+    dropped = False
+    for i in range(120):
+        time = (i + 1) * DT
+        point = np.array([[800 / 3, 275 + 15 * time, 45]])
+        tracker.update(time, sensor, sensor.measure(point[sensor.in_view(point)]))
+        views = {t.id: seen(t.position, t.velocity) for t in tracker.confirmed}
+        identities = watch.assess(time, views)
+        if i == 20:
+            first, = views
+            watch.evidence[first].update(time, "valid", 1)
+        if i > 20 and not views:
+            dropped = True
+    assert dropped and list(identities) == [first]
+    assert identities[first].reply == "valid" and identities[first].asked == 1
+
+
 def test_roles_cannot_change_what_the_system_believes_or_asks():
     a, b = Session(1, challenge="prison"), Session(1, challenge="prison")
     b.sim.intruders = frozenset(range(2, 12)) - b.sim.intruders

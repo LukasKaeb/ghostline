@@ -196,13 +196,19 @@ def build_city(
             slew_rate=np.radians(90), pointing=(azimuth, 0.2), pd=0.9, false_alarms=0.3, obstacles=buildings)
         for x, y, azimuth in sites
     ]
-    top = prison.FLIGHT_BOX[1, 2] if c.deliveries else 300
-    director = director_type([[0, 0, 0], [SIZE, SIZE, top]], cells=12, aims=5)
     # Drones climb slowly. Gusts hardly move them off a straight course, but a turn soon changes all of the velocity.
     speed = (10.0, 10.0, 3.0)
-    motion = Switching(Kinematic(3, 0.5, (speed,)), Wandering(3, (7.0, 7.0, 2.0), (speed,), memory=4.0))
-    # Beyond 40 m the tracker no longer knows which street the drone is in.
-    tracker = Tracker(motion, lost_sigma=40, returns=Returns(buildings, flight_box))
+    returns = Returns(buildings, flight_box)
+    if c.deliveries:
+        # Frequent corners shorten the straight runs. Several drones may reappear in the same scan,
+        # so bound the work of replaying each gap.
+        director = director_type(flight_box, cells=8, aims=5, lookahead=1.5, arrival_rate=0.4)
+        motion = Switching(Kinematic(3, 1.5, (speed,)), Wandering(3, (5.0, 5.0, 2.0), (speed,), memory=4.0), times=(5.0, 4.0))
+        tracker = Tracker(motion, lost_sigma=40, confirm_hits=2, coast_time=3.0, returns=returns, paths=32, max_missed=24)
+    else:
+        director = director_type([[0, 0, 0], [SIZE, SIZE, 300]], cells=12, aims=5)
+        motion = Switching(Kinematic(3, 0.5, (speed,)), Wandering(3, (7.0, 7.0, 2.0), (speed,), memory=4.0))
+        tracker = Tracker(motion, lost_sigma=40, returns=returns)
     wind = c.wind * np.array([1, 0.375, 0])
     if c.deliveries:
         for dish in dishes:
