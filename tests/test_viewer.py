@@ -591,21 +591,27 @@ def test_the_real_guard_engine_runs_in_the_viewer(viewer):
     play(viewer, 2)
 
 
-def test_the_prison_shows_alarms_wings_and_launch_points(viewer):
+def test_the_prison_shows_removals_wings_and_launch_points(viewer):
     viewer.seed, viewer.setup = 802, CHALLENGES["prison"]
     viewer._restart()
     play(viewer, 2)
     assert viewer.prison and viewer.zone is not None
     far = np.linalg.norm(viewer.overview)
-    while not any(c.wing is not None for c in viewer.prison.calls):
+    lit = 0
+    while not viewer.prison.removals:
         play(viewer, 1)
+        lit = max(lit, *(glow.material.opacity for glow in viewer.glows))
         assert viewer.after.time < 70
-    alarms = [c for c in viewer.prison.calls if c.wing is None]
-    named = next(c for c in viewer.prison.calls if c.wing is not None)
-    intent = viewer.prison.identities[named.track]
-    assert intent.verdict == "threat" and intent.wing == named.wing
-    texts = [str(event) for event in viewer._prison_events()]
-    assert any("wing" in text for text in texts) and len(texts) >= len(alarms)
+    removal = viewer.prison.removals[0]
+    assert removal.track in viewer.prison.launches and removal.track not in viewer.after.tracks
+    assert "removed" in viewer._events()[0][4]
+    assert any(i.ours for i in viewer.prison.identities.values()) and lit > 0.05
+    # A delivery cannot be waited for, so one is put on screen.
+    drone = min(viewer.prison.intruders)
+    viewer.after = replace(viewer.after, guard=replace(
+        viewer.prison, breaches=((viewer.after.time, drone),), wings={drone: 2}, scores={"breaches": 1}))
+    viewer.canvas.draw()
+    assert viewer._events()[0][3:5] == ("DELIVERED", "a parcel reached the south wing")
     for number in (1, 0):  # through a dish and back
         send(viewer, "key_down", key=str(number) if number else "Escape")
         play(viewer, 1)
