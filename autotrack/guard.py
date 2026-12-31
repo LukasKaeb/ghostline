@@ -80,14 +80,19 @@ def distance(position, building):
 class GuardFlight(FlightSimulation):
     """The truth side. Only a reply goes back to the decision maker."""
 
-    def __init__(self, *args, seed, building, reach, **kwargs):
+    def __init__(self, *args, seed, building, reach, intruders=None, **kwargs):
         super().__init__(*args, seed=seed, **kwargs)
         self.building, self.reach = building, reach
-        self.intruders = frozenset(d.id for d in self.targets if d.route)
+        self.intruders = frozenset(intruders or (d.id for d in self.targets if d.route))
         self.removals: list[Removal] = []
         self.breaches: list[tuple[float, int]] = []
         self.radio = np.random.default_rng([seed, 3])
         self.transponders = {d.id: self._transponder(d.id) for d in self.targets}
+
+    @property
+    def patrol(self) -> np.ndarray | None:
+        """Where a drone of the site itself reports to be."""
+        return None
 
     def _transponder(self, id: int) -> int:
         if id in self.intruders:
@@ -251,7 +256,7 @@ class Guard:
                     best, choice = gain, (j, t.id, positions[i], hit)
         return choice
 
-    def assess(self, time: float, views: dict[int, "TrackView"]) -> dict[int, Identity]:
+    def assess(self, time: float, views: dict[int, "TrackView"], patrol: np.ndarray | None = None) -> dict[int, Identity]:
         identities = {}
         for id, track in views.items():
             # A recovered id keeps its radio history and first confirmation time.

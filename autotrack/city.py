@@ -205,7 +205,7 @@ def build_city(
     tracker = Tracker(motion, lost_sigma=40, returns=Returns(buildings, flight_box))
     wind = c.wind * np.array([1, 0.375, 0])
     if c.deliveries:
-        sim = prison.PrisonFlight(drones, buildings, flight_box, seed, wind, flaws=c.flaws, wings=wings)
+        sim = prison.PrisonFlight(drones, buildings, flight_box, seed=seed, wind=wind, flaws=c.flaws, wings=wings)
     elif c.intruders:
         goal = protected(buildings)
         building = np.array([buildings.lo[goal], buildings.hi[goal]])

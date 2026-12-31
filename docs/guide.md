@@ -127,24 +127,19 @@ The table lists the probability that a drone is hostile and when it could arrive
 ### Watch a prison at night
 
 ```sh
-uv run --locked ghostline prison --seed 802
+uv run --locked ghostline prison --seed 861
 ```
 
-Four drones bring parcels to the cell windows. Six others deliver to gardens in the village or take pictures close to the wall. The dishes stand inside the wall, and a benchmark run lasts 140 seconds.
+Four smugglers bring parcels to the cell windows. Six others deliver to gardens in the village or take pictures close to the wall. The dishes stand inside the wall, and a benchmark run lasts 140 seconds.
 
-The system makes two calls for each delivery, and it cannot take either back:
+It works like [guard mode](#guard-a-building): dashes run from a dish to the drone it asks, and the table shows the last answer. A drone is removed in one of two cases:
 
-1. **Alarm**: a delivery is on its way. The point where the drone was first seen is marked as its launch point.
-2. **Wing**: officers go to that wing, which turns red. They need ten seconds before the drone is at the window.
+- Its answers and its course together make it 96% likely to be a smuggler.
+- It is over the wall, or flies so fast that it can no longer stop before it. Then its answers do not matter.
 
-| Colour | Meaning |
-| --- | --- |
-| Blue circle | The prison's own patrol drone, which reports its position |
-| Yellow brackets | Unknown |
-| Red diamond | A drone with an alarm |
-| Small red diamond | A smuggler in truth. The system does not know this. |
+The prison's own patrol drone reports its position. The system never shoots within 30 m of it.
 
-The table lists the chance that a drone brings something, when it could be over the wall, and its wing. A question mark means that the wing is only the best guess so far. The list at the top left says what became of each call: officers were in time, **LATE**, at the wrong wing (**DELIVERED**), or called for nothing (**MISTAKE**).
+Wings light up yellow when an unknown drone may be flying to them. Red rings mark where stopped smugglers took off. The list at the top left says how far from the wall each one was removed. It marks a removed harmless drone as **MISTAKE** and a parcel at a window as **DELIVERED**.
 
 ## Challenges
 
@@ -163,7 +158,7 @@ Pass a scenario name to `uv run ghostline` or choose one in **Settings**. The tr
 | `outage` | Dishes go silent without notice. | The tracker reduces trust in sensors that miss expected contacts. |
 | `storm` | Crossings, clutter, bias, outliers, missed detections and an outage coincide. | Several failure modes test the same tracker at once. |
 | `guard` | Six intruders head for one building among friendly drones. | The dishes [ask drones to identify themselves](#guard-a-building) and watch where they fly. |
-| `prison` | Four drones bring parcels to a prison at night. Others only pass by. Drones close to the ground or a wall are detected 40% less often. | The system compares each course with [all the places it could lead to](#watch-a-prison-at-night). |
+| `prison` | Four drones bring parcels to a prison at night. Others only pass by. Drones close to the ground or a wall are detected 40% less often. | The dishes ask who they are, compare each course with all the places it could lead to, and [remove smugglers before the wall](#watch-a-prison-at-night). |
 
 ## Use the tracker in a simulation
 
@@ -210,7 +205,7 @@ See [the 2D setup](../autotrack/demo.py) for a complete example using `TrackingS
 | [Placement](../autotrack/placement.py) | Where the dishes stand |
 | [Returns](../autotrack/returns.py) | Where fast drones turn up again after a gap |
 | [Guard](../autotrack/guard.py) | Transponders, identification, removals and their scores |
-| [Prison](../autotrack/prison.py) | Missions, reading a drone's destination, alarms and their scores |
+| [Prison](../autotrack/prison.py) | Missions, reading a drone's destination, removals and their scores |
 | [Forecast](../autotrack/forecast.py), [session](../autotrack/session.py) | Per-track inference, delayed evaluation and snapshots |
 | [Viewer](../autotrack/viewer.py), [models](../autotrack/models.py) | Cameras, controls and 3D geometry |
 | [Metrics](../autotrack/metrics.py), [benchmark](../autotrack/benchmark.py) | Matching, scoring and reproducible scenario runs |

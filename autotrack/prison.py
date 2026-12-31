@@ -1,4 +1,4 @@
-"""Prison mode: drones bring parcels to the cell windows at night. Which wing is next, and who is only passing by?
+"""Prison mode: drones bring parcels to the cell windows at night. The dishes find them and have them taken out.
 
 Every drone has a job: it takes off, flies a route, does something there, flies home and lands. The dishes stand
 inside the wall, so a drone can come from any side.
@@ -8,9 +8,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
+from scipy.special import expit, logit
 
 from .flight import Drone, FlightSimulation, Leg
-from .guard import Verdict
+from .guard import Evidence, Guard, GuardFlight, GuardView, Identity, approach
 from .obstacles import Obstacles
 from .tracker import Track
 
@@ -24,7 +25,6 @@ WING_HEIGHT = 14.0
 MAST = 18.0  # height of the dishes
 SITES = CENTRE + 110 * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])  # inside the wall, one in each corner
 FLIGHT_BOX = np.array([[0.0, 0, 0], [1000, 1000, 90]])
-IN_TIME = 10.0  # seconds that officers need to get to the wing before the drone is at the window
 MATCH = 30.0  # metres between a track and the drone it stands for
 
 
@@ -164,68 +164,32 @@ def make_missions(rng, site: Obstacles, deliveries: int, others: int) -> tuple[l
 
 
 @dataclass(frozen=True)
-class Intent:
-    """What the system believes about one track. It never sees the truth."""
+class Intent(Identity):
+    """What the system believes about one track. A friend is legal. It never sees the truth."""
 
-    verdict: Verdict  # a threat has raised an alarm, a friend is the prison's own drone
-    hostile: float  # probability that it brings something to a wing
-    danger: float  # the same, and more the sooner it arrives
-    arrival: float  # seconds until it is over the wall, inf if it is not on its way
-    wings: np.ndarray  # (4,): probability per wing. They add up to `hostile`
-    origin: np.ndarray  # where it was first seen
-    wing: int | None = None  # the wing that was named
+    wings: np.ndarray = field(default_factory=lambda: np.zeros(4))  # probability per wing. They add up to `hostile`
+    origin: np.ndarray = field(default_factory=lambda: np.zeros(3))  # where it was first seen
+    ours: bool = False  # the prison's own drone
 
 
 @dataclass(frozen=True)
-class Call:
-    """What the system told the officers, first that a delivery is coming and then to which wing. It cannot take either back."""
+class PrisonView(GuardView):
+    """The state of prison mode after one step. A breach is a parcel at a window."""
 
-    time: float
-    track: int
-    wing: int | None  # None for the alarm
-    position: np.ndarray
-    origin: np.ndarray
+    launches: dict[int, np.ndarray] = field(default_factory=dict)  # by track of a stopped smuggler: where it was first seen
+    gaps: dict[int, float] = field(default_factory=dict)  # by track of a stopped smuggler: metres from the wall, in truth
+    wings: dict[int, int] = field(default_factory=dict)  # by drone that got through: where it went
 
 
-@dataclass(frozen=True)
-class Outcome:
-    """What a delivery or an alarm turned out to be, known only to the simulation."""
-
-    time: float
-    kind: str  # "in time", "late", "wrong wing", "missed" or "false alarm"
-    drone: int | None
-    wing: int | None  # where the drone went
-    lead: float  # seconds from naming the wing until the drone was at the window
-    position: np.ndarray
-
-
-@dataclass(frozen=True)
-class PrisonView:
-    """The state of prison mode after one step, for the viewer and the scores."""
-
-    building: np.ndarray  # what the wall encloses
-    identities: dict[int, Intent]  # by track id
-    intruders: frozenset[int]  # simulated drones, only for scoring and for showing the truth
-    calls: tuple[Call, ...] = ()
-    outcomes: tuple[Outcome, ...] = ()
-    scores: dict[str, float] = field(default_factory=dict)
-    asking: dict[int, int] = field(default_factory=dict)  # nobody answers here
-    reach: float = 0.0  # the wall itself is the limit
-
-
-class PrisonFlight(FlightSimulation):
-    """The truth side: missions, landings, and what became of each call."""
+class PrisonFlight(GuardFlight):
+    """The truth side: missions, landings, removals and deliveries."""
 
     def __init__(self, *args, wings: dict[int, int], **kwargs):
-        super().__init__(*args, **kwargs)
-        self.building = WALL
-        self.wings, self.intruders = wings, frozenset(wings)
+        super().__init__(*args, building=WALL, reach=0.0, intruders=wings, **kwargs)
+        self.wings = wings
         self.homes = {d.id: d.position[:2].copy() for d in self.targets}
-        self.alarms: dict[int, Call] = {}  # by drone, only the first counts
-        self.named: dict[int, Call] = {}
-        self.outcomes: list[Outcome] = []
-        self.crossed: dict[int, float] = {}  # when each smuggler came over the wall
-        self.served: set[int] = set()  # smugglers that have been at their window
+        self.launches: dict[int, np.ndarray] = {}
+        self.gaps: dict[int, float] = {}
 
     @property
     def patrol(self) -> np.ndarray | None:
@@ -239,57 +203,39 @@ class PrisonFlight(FlightSimulation):
         return drone
 
     def advance(self, dt: float) -> None:
-        super().advance(dt)
+        FlightSimulation.advance(self, dt)
+        served = {id for _, id in self.breaches}
         for d in self.active:
-            if d.id in self.intruders:
-                if outside_wall(d.position) == 0:
-                    self.crossed.setdefault(d.id, self.time)
-                if d.id not in self.served and d.legs[0].hold and np.isfinite(d.arrived):
-                    self.served.add(d.id)
-                    self._deliver(d)
+            if d.id in self.intruders - served and d.legs[0].hold and np.isfinite(d.arrived):
+                self.breaches.append((self.time, d.id))
             if len(d.legs) == 1 and np.linalg.norm(d.position - d.legs[0].place) < 2.5:  # landed
-                d.end = np.nextafter(self.time, -np.inf)
-                self.poses.pop(d.id, None)
-                self.forces.pop(d.id, None)
+                self._end(d)
 
-    def _deliver(self, drone: Drone) -> None:
-        call, wing = self.named.get(drone.id), self.wings[drone.id]
-        lead = drone.arrived - call.time if call else 0.0
-        kind = ("missed" if call is None else "wrong wing" if call.wing != wing
-                else "in time" if lead >= IN_TIME else "late")
-        self.outcomes.append(Outcome(self.time, kind, drone.id, wing, lead, drone.position.copy()))
+    def _warning(self, drone: Drone) -> float:
+        """Seconds to the wall at its cruising speed."""
+        return float(outside_wall(drone.position) / drone.cruise)
 
-    def judge(self, calls: list[Call], owners: dict[int, int]) -> None:
-        """`owners` says which drone each track follows. A second track of one drone belongs to the nearest."""
-        for call in calls:
-            id = owners.get(call.track)
-            if id is None:
-                gaps = {d.id: np.linalg.norm(d.position - call.position) for d in self.active}
-                id = min(gaps, key=gaps.get, default=None)
-                if id is not None and gaps[id] > MATCH:
-                    id = None
-            if id is None:
-                wrong = call.wing is None  # the alarm of this track has been judged before
-            else:
-                # Tracks can swap their drones. Then the name of the wing is the first alarm for this drone.
-                wrong = id not in self.alarms and id not in self.intruders
-                self.alarms.setdefault(id, call)
-                if call.wing is not None:
-                    self.named.setdefault(id, call)
-            if wrong:
-                self.outcomes.append(Outcome(self.time, "false alarm", id, None, 0.0, call.position))
+    def remove(self, track: int, position: np.ndarray) -> None:
+        drone = self._nearest(position)
+        if drone is not None and drone.id in self.intruders - {id for _, id in self.breaches}:
+            self.gaps[track] = float(outside_wall(drone.position))
+        super().remove(track, position)
 
-    def view(self, identities: dict[int, Intent], calls: list[Call]) -> PrisonView:
-        kinds = [o.kind for o in self.outcomes]
-        leads = [o.lead for o in self.outcomes if o.kind in ("in time", "late")]
-        warnings = [max(0.0, time - self.alarms[id].time) if id in self.alarms else 0.0 for id, time in self.crossed.items()]
-        launch = [np.linalg.norm(c.origin[:2] - self.homes[id]) for id, c in self.alarms.items() if id in self.intruders]
+    def view(self, identities: dict[int, Intent], asking: dict[int, int], decisions: list[float]) -> PrisonView:
+        caught = [r for r in self.removals if r.track in self.gaps]
+        self.launches |= {r.track: identities[r.track].origin for r in caught if r.track not in self.launches}
+        served, gaps = {id for _, id in self.breaches}, list(self.gaps.values())
+        launch = [np.linalg.norm(self.launches[r.track][:2] - self.homes[r.drone]) for r in caught]
         scores = dict(
-            deliveries=len(self.served), in_time=kinds.count("in time"), late=kinds.count("late"),
-            wrong_wing=kinds.count("wrong wing"), missed=kinds.count("missed"), false_alarms=kinds.count("false alarm"),
-            warning=float(np.mean(warnings)) if warnings else np.nan, lead=float(np.mean(leads)) if leads else np.nan,
-            launch=float(np.median(launch)) if launch else np.nan)
-        return PrisonView(self.building, identities, self.intruders, tuple(calls), tuple(self.outcomes), scores)
+            stopped=len(caught), outside=sum(gap > 0 for gap in gaps), breaches=len(served),
+            friends_removed=sum(r.friend for r in self.removals),
+            empty_removals=sum(r.drone is None for r in self.removals),
+            gap=float(np.mean(gaps)) if gaps else np.nan,
+            warning=float(np.mean([r.warning for r in caught])) if caught else np.nan,
+            launch=float(np.median(launch)) if launch else np.nan,
+            decision=float(np.mean(decisions)) if decisions else np.nan)
+        return PrisonView(self.building, self.reach, identities, asking, self.intruders, tuple(self.removals),
+                          tuple(self.breaches), scores, dict(self.launches), dict(self.gaps), {id: self.wings[id] for id in served})
 
 
 # How well the course of a drone fits a goal. Each second it adds up to FOCUS * (cos(angle to the goal) - 1).
@@ -299,16 +245,19 @@ DELIVERY = 0.3  # share of drones that bring something, before anything is known
 BRAKING = 5.0  # m/s^2, twice what drones use before they stop. So a drone d metres from its goal flies sqrt(5 d) at most
 STEADY = 3.0  # m/s by which the speed may differ from that
 DETOUR = 0.5  # legal pilots fly around the prison. So a goal behind it is this much less likely
-ALARM = 0.75  # probability of a delivery that raises an alarm
-NAME = 0.95  # share of that in one wing that names it
+LIMITS = -5.0, 4.0  # the log odds that the course can add
+CERTAIN = 3.2  # log odds that make a track a threat, 96%
+STOPPING = 2.5  # m/s^2, how hard a drone brakes. Whoever can no longer stop outside the wall is a threat
+OVERSHOOT = 2.0  # metres inside the wall that its way must reach until then
+AIRSPACE = np.array([WALL[0], [*WALL[1, :2], FLIGHT_BOX[1, 2]]])
 
 
-class Watch:
-    """Reads the goal of each track from its course. Has the map and the tracks, but no access to the simulation."""
+class Watch(Guard):
+    """Asks drones who they are, and reads where they fly from their course. Has the map, but no access to the simulation."""
 
     def __init__(self, site: Obstacles):
+        super().__init__(AIRSPACE, 0.0)
         lo, hi = site.lo[:4], site.hi[:4]
-        self.boxes = lo[:, :2], hi[:, :2]
         spots = np.linspace(0.1, 0.9, 5)
         goals = []
         for a, b in zip(lo[:, :2], hi[:, :2]):
@@ -321,92 +270,71 @@ class Watch:
         grid = np.stack(np.meshgrid(np.arange(-150, 1200, 50), np.arange(-150, 1200, 50)), axis=-1).reshape(-1, 2)
         grid = grid[outside_wall(grid) > 0]
         self.compound = Obstacles(*WALL)
+        self.forbidden = Obstacles(WALL[0] + [OVERSHOOT, OVERSHOOT, 0], WALL[1] - [OVERSHOOT, OVERSHOOT, 0])
         self.goals = np.concatenate([*goals, grid])
         self.wing = np.r_[np.repeat(np.arange(4), 10), np.full(len(grid), -1)]
         self.prior = np.log(np.where(self.wing >= 0, DELIVERY / 40, (1 - DELIVERY) / len(grid)))
         self.fits: dict[int, np.ndarray] = {}
-        self.origins: dict[int, np.ndarray] = {}
-        self.alarms: set[int] = set()
-        self.named: dict[int, int] = {}
         self.fastest: dict[int, float] = {}
-        self.calls: list[Call] = []
-        self.identities: dict[int, Intent] = {}
-        self.policy = "goals"
 
     def priority(self, track: Track) -> float:
-        """Look more often at drones that may be on their way to a wing, until it is called."""
+        """Look more often at drones that may be on their way to a wing."""
         intent = self.identities.get(track.id)
-        if intent is None or self.policy != "goals":
+        if intent is None or self.policy == "replies":
             return 1.0
-        return 0.3 if intent.verdict == "friend" else 0.7 + 2.5 * intent.danger * (intent.wing is None)
+        if intent.ours:
+            return 0.3
+        return 0.7 + 2.5 * intent.hostile * float(np.clip(1.5 - intent.arrival / 40, 0, 1))
 
-    def _straight(self, position, velocity) -> np.ndarray:
-        """The simple rule to compare with: the first wing on a straight line, if it gets there soon."""
-        wings = np.zeros(4)
-        lo, hi = self.boxes
-        step = np.where(np.abs(velocity) < 1e-6, 1e-6, velocity)
-        a, b = (lo - position) / step, (hi - position) / step
-        enter, leave = np.minimum(a, b).max(axis=1), np.maximum(a, b).min(axis=1)
-        enter = np.where((enter <= leave) & (leave > 0), enter, np.inf)
-        if np.isfinite(enter.min()):
-            wings[enter.argmin()] = 1.0
-        return wings
+    def course(self, id: int, track: "TrackView", dt: float = 0.25) -> np.ndarray:
+        """The probability of each wing as the goal, from the course alone."""
+        position, velocity = track.position[:2], track.velocity[:2]
+        speed = np.linalg.norm(velocity)
+        way = self.goals - position
+        distance = np.linalg.norm(way, axis=1)
+        # A goal that it has reached says nothing about where it goes next, and neither does hovering.
+        aligned = np.where(distance > 25, way @ velocity / np.maximum(distance * speed, 1e-6), 1.0)
+        fit = self.fits.get(id, np.zeros(len(self.goals)))
+        fit = MEMORY**dt * fit + FOCUS * dt * min(1, speed / 8) * (aligned - 1)
+        top = self.fastest[id] = max(speed, self.fastest.get(id, 0.0))
+        # It brakes for its goal, and only there.
+        fit -= dt * np.minimum(((speed - np.minimum(top, np.sqrt(BRAKING * distance))) / STEADY) ** 2 / 2, 4)
+        self.fits[id] = fit
+        score = self.prior + fit
+        around = ~self.compound.clear(np.r_[position, 1.0], np.c_[self.goals, np.ones(len(self.goals))])
+        score[around & (self.wing < 0)] += np.log(DETOUR)
+        chance = np.exp(score - score.max())
+        return np.bincount(self.wing[:40], chance[:40], minlength=4) / chance.sum()
 
-    def _nearest(self, position) -> np.ndarray:
-        """The other simple rule: wait until it is over the wall, then name the wing next to it."""
-        lo, hi = self.boxes
-        near = np.linalg.norm(position - position.clip(lo, hi), axis=1).argmin()
-        return np.eye(4)[near] * (outside_wall(position) == 0)
-
-    def assess(self, time: float, dt: float, views: dict[int, "TrackView"], patrol: np.ndarray | None) -> list[Call]:
-        """Update every track, and return the new calls."""
-        new, self.identities = [], {}
+    def assess(self, time: float, views: dict[int, "TrackView"], patrol: np.ndarray | None = None) -> dict[int, Intent]:
+        gaps = {id: np.linalg.norm(t.position - patrol) for id, t in views.items()} if patrol is not None else {}
+        ours = min(gaps, key=gaps.get, default=None)
+        if ours is not None and gaps[ours] > MATCH:
+            ours = None
+        self.identities = {}
         for id, track in views.items():
+            e = self.evidence.setdefault(id, Evidence(time, track.position))
+            wings = self.course(id, track)
+            likely = float(np.clip(wings.sum(), 1e-9, 1 - 1e-9))
+            danger = 0.0 if id == ours else approach(track, self.building, self.reach)[0]
             position, velocity = track.position[:2], track.velocity[:2]
-            origin = self.origins.setdefault(id, track.position)
-            speed = np.linalg.norm(velocity)
-            way = self.goals - position
-            distance = np.linalg.norm(way, axis=1)
-            # A goal that it has reached says nothing about where it goes next, and neither does hovering.
-            aligned = np.where(distance > 25, way @ velocity / np.maximum(distance * speed, 1e-6), 1.0)
-            fit = self.fits.get(id, np.zeros(len(self.goals)))
-            fit = MEMORY**dt * fit + FOCUS * dt * min(1, speed / 8) * (aligned - 1)
-            top = self.fastest[id] = max(speed, self.fastest.get(id, 0.0))
-            # It brakes for its goal, and only there.
-            fit -= dt * np.minimum(((speed - np.minimum(top, np.sqrt(BRAKING * distance))) / STEADY) ** 2 / 2, 4)
-            self.fits[id] = fit
-            score = self.prior + fit
-            around = ~self.compound.clear(np.r_[position, 1.0], np.c_[self.goals, np.ones(len(self.goals))])
-            score[around & (self.wing < 0)] += np.log(DETOUR)
-            chance = np.exp(score - score.max())
-            chance /= chance.sum()
-            wings = np.bincount(self.wing[:40], chance[:40], minlength=4)
-            if self.policy != "goals":
-                wings = self._straight(position, velocity) if self.policy == "straight" else self._nearest(position)
-            hostile = float(wings.sum())
             gap = outside_wall(position)
-            nearest = position.clip(WALL[0, :2], WALL[1, :2])
-            closing = velocity @ (nearest - position) / max(gap, 1e-6)
+            closing = velocity @ (position.clip(WALL[0, :2], WALL[1, :2]) - position) / max(gap, 1e-6)
             arrival = 0.0 if gap == 0 else float(gap / closing) if closing > 1 else np.inf
-            ours = patrol is not None and np.linalg.norm(track.position - patrol) < MATCH
-            named = self.named.get(id)
-
-            def call(wing):
-                new.append(Call(time, id, wing, track.position.copy(), origin))
-
-            if not ours:
-                if id not in self.alarms and (hostile >= ALARM and (self.policy == "goals" or arrival < 15)):
-                    self.alarms.add(id)
-                    call(None)
-                if self.policy == "waiting":  # until it stops over a wing
-                    sure = gap == 0 and speed < 4
-                else:
-                    sure = wings.max() >= NAME * hostile
-                if id in self.alarms and named is None and sure:
-                    named = self.named[id] = int(wings.argmax())
-                    call(named)
-            verdict = "friend" if ours else "threat" if id in self.alarms else "unknown"
-            danger = hostile * float(np.clip(1.5 - arrival / 40, 0, 1))
-            self.identities[id] = Intent(verdict, 0.0 if ours else hostile, danger, arrival, wings, origin, named)
-        self.calls += new
-        return new
+            odds = np.log(e.weights[2:].sum()) - np.log(e.weights[:2].sum())
+            if self.policy != "replies":
+                odds += np.clip(logit(likely) - logit(DELIVERY), *LIMITS)
+                stop = position + velocity * np.linalg.norm(velocity) / (2 * STOPPING)
+                if gap == 0 or not self.forbidden.clear(np.r_[position, 1.0], np.r_[stop, 1.0][None])[0]:
+                    odds = max(odds, 2 * CERTAIN)  # nobody else may fly there
+            hostile = 0.0 if id == ours else float(expit(odds))
+            # Only a drone that is seen right now can be taken out, and never next to the prison's own.
+            threat = gaps.get(id, np.inf) > MATCH and odds >= CERTAIN and track.unseen == 0
+            verdict = "threat" if threat else "friend" if hostile <= 0.10 else "unknown"
+            if verdict != "unknown" and not e.decided:
+                self.decisions.append(time - e.first)
+                e.decided = True
+            self.identities[id] = Intent(
+                verdict, hostile, danger, arrival, e.asked, e.reply,
+                hostile * wings / likely, e.origin, id == ours)
+        return self.identities

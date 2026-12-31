@@ -188,7 +188,7 @@ class Zone(gfx.Group):
 
 
 class WingGlow(gfx.Mesh):
-    """Prison mode: yellow light over a wing that may be next, red once it is named."""
+    """Prison mode: yellow light over a wing that a drone may be flying to."""
 
     def __init__(self, lo, hi):
         size = hi - lo + 2.5
@@ -198,9 +198,8 @@ class WingGlow(gfx.Mesh):
         self.add(self.edges)
         self.local.position = (lo + hi) / 2
 
-    def show(self, chance: float, named: bool) -> None:
+    def show(self, chance: float) -> None:
         for material, opacity in ((self.material, 0.3), (self.edges.material, 0.95)):
-            material.color = VERDICTS["threat" if named else "unknown"]
             material.opacity = opacity * chance
 
 
